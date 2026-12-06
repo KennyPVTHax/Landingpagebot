@@ -65,7 +65,7 @@ class ScannerTests(unittest.TestCase):
     def test_clean_result(self):
         path = Path("/tmp/private-review.apk")
         with patch("release_manager.private_apk_review.subprocess.run",
-                   return_value=subprocess.CompletedProcess([], 0, f"{path}: OK\\n", "")) as run:
+                   return_value=subprocess.CompletedProcess([], 0, f"{path}: OK\n", "")) as run:
             malware_screen(path)
             self.assertIn("--alert-exceeds-max=yes", run.call_args.args[0])
 
@@ -75,7 +75,7 @@ class ScannerTests(unittest.TestCase):
             subprocess.CompletedProcess([], 1, "alert", ""),
             subprocess.CompletedProcess([], 2, "", "error"),
             subprocess.CompletedProcess([], 0, "", ""),
-            subprocess.CompletedProcess([], 0, f"{path}: OK\\n", "warning"),
+            subprocess.CompletedProcess([], 0, f"{path}: OK\n", "warning"),
         ):
             with patch("release_manager.private_apk_review.subprocess.run", return_value=result):
                 with self.assertRaises(InvalidApk):

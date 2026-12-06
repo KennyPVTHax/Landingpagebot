@@ -12,6 +12,7 @@ import re
 import stat
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 
 from release_manager.apk import InvalidApk, digest_file, verified_metadata
 
@@ -81,20 +82,48 @@ def review(path, expected_package, expected_signer, *, apksigner="apksigner", aa
     except OSError as exc:
         raise InvalidApk("Cannot read a regular local APK") from exc
 
+def review_record(path, expected_package, expected_signer):
+    """A private review record, explicitly not a release clearance."""
+    try:
+        result = review(path, expected_package, expected_signer)
+    except InvalidApk:
+        # Don't expose scanner detection signatures or private filesystem paths.
+        result = {"integrity_check": "failed", "malware_screening": "not_cleared",
+                  "distribution_authorized": False}
+    return {"record_type": "private_security_review",
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+            "publisher_authorization": "not_established",
+            **result}
+
+
+def write_record(path, record):
+    """Never overwrite prior evidence; create owner-only files."""
+    path = Path(path)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(record, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     parser.add_argument("--expected-package", required=True)
     parser.add_argument("--expected-signer", required=True)
+    parser.add_argument("--report", type=Path, help="New private JSON review record")
     args = parser.parse_args()
-    try:
-        result = review(args.apk, args.expected_package, args.expected_signer)
-    except InvalidApk as exc:
-        print(json.dumps({"integrity_check": "failed", "reason": str(exc),
-                          "distribution_authorized": False}))
-        return 1
+    result = review_record(args.apk, args.expected_package, args.expected_signer)
+    if args.report:
+        try:
+            write_record(args.report, result)
+        except OSError:
+            print(json.dumps({"error": "Cannot create a new private review record",
+                              "distribution_authorized": False}))
+            return 2
     print(json.dumps(result, indent=2))
-    return 0
+    return 0 if result["integrity_check"] == "passed" else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())

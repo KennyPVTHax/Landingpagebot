@@ -104,3 +104,37 @@ class AccountPortalTests(unittest.TestCase):
         before=self.db.read_bytes()
         self.assertEqual(self.post("/api/security/inventory",100).status_code,200)
         self.assertEqual(before,self.db.read_bytes())
+
+    def test_release_review_owner_only(self):
+        self.assertEqual(self.post("/api/security/release-review").status_code,403)
+    def test_release_review_missing_schema_fails_closed(self):
+        self.assertEqual(self.post("/api/security/release-review",100).status_code,503)
+    def test_release_review_metadata_is_not_authorization(self):
+        with sqlite3.connect(self.db) as db:
+            db.executescript("""
+                CREATE TABLE releases(id INTEGER,owner_id INTEGER,slot_id INTEGER,sha256 TEXT,package_name TEXT,signer_sha256 TEXT,size_bytes INTEGER);
+                CREATE TABLE slots(id INTEGER,owner_id INTEGER,enabled INTEGER,approved_release_id INTEGER);
+                ALTER TABLE users ADD COLUMN id INTEGER;
+                UPDATE users SET id=1;
+                INSERT INTO slots VALUES(1,1,1,1),(2,99,1,99);
+            """)
+            db.execute("INSERT INTO releases VALUES(1,1,1,?,?,?,1024)",("a"*64,"com.example.review","b"*64))
+            db.execute("INSERT INTO releases VALUES(2,1,1,NULL,NULL,NULL,0)")
+        r=self.post("/api/security/release-review",100)
+        self.assertEqual(r.status_code,200)
+        v=r.json()
+        self.assertEqual(v["release_records"],2)
+        self.assertEqual(v["incomplete_metadata"],1)
+        self.assertEqual(v["inconsistent_approval_references"],1)
+        self.assertEqual(v["enabled_slots_with_inactive_accounts"],1)
+        self.assertEqual(v["independently_verified_releases"],0)
+        self.assertFalse(v["publishing_enabled"])
+    def test_release_review_does_not_expose_metadata(self):
+        with sqlite3.connect(self.db) as db:
+            db.executescript("CREATE TABLE releases(id INTEGER,owner_id INTEGER,slot_id INTEGER,sha256 TEXT,package_name TEXT,signer_sha256 TEXT,size_bytes INTEGER);CREATE TABLE slots(id INTEGER,owner_id INTEGER,enabled INTEGER,approved_release_id INTEGER);ALTER TABLE users ADD COLUMN id INTEGER;")
+            db.execute("INSERT INTO releases VALUES(1,1,1,?,?,?,1)",("a"*64,"com.example.private","b"*64))
+        before=self.db.read_bytes()
+        r=self.post("/api/security/release-review",100)
+        self.assertEqual(r.status_code,200)
+        self.assertNotIn("com.example.private",r.text)
+        self.assertEqual(before,self.db.read_bytes())

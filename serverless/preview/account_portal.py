@@ -133,6 +133,46 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
         except (OSError,sqlite3.Error):
             raise HTTPException(503,"Operations data unavailable") from None
 
+    @app.post("/api/security/release-review")
+    def release_review(data:Request):
+        if actor(data) not in owners:
+            raise HTTPException(403,"Owner access required")
+        try:
+            with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                total=0
+                incomplete=0
+                for digest,package,signer,size in db.execute("SELECT sha256,package_name,signer_sha256,size_bytes FROM releases"):
+                    total+=1
+                    if (not re.fullmatch(r"[0-9a-fA-F]{64}",digest or "")
+                        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+",package or "")
+                        or not re.fullmatch(r"[0-9a-fA-F]{64}",(signer or "").replace(":",""))
+                        or not isinstance(size,int) or size<=0):
+                        incomplete+=1
+                mismatches=db.execute("""
+                    SELECT COUNT(*) FROM slots AS s
+                    LEFT JOIN releases AS r ON r.id=s.approved_release_id
+                    WHERE s.approved_release_id IS NOT NULL
+                      AND (r.id IS NULL OR r.owner_id IS NOT s.owner_id OR r.slot_id IS NOT s.id)
+                """).fetchone()[0]
+                inactive=db.execute("""
+                    SELECT COUNT(*) FROM slots AS s
+                    LEFT JOIN users AS u ON u.id=s.owner_id
+                    WHERE s.enabled=1
+                      AND (u.id IS NULL OR u.suspended=1 OR u.active_until<=?)
+                """,(int(time.time()),)).fetchone()[0]
+            # Stored metadata is not proof that a file or publisher was verified.
+            # No independent authorization source is configured in this service.
+            return {"release_records":total,"incomplete_metadata":incomplete,
+                    "inconsistent_approval_references":mismatches,
+                    "enabled_slots_with_inactive_accounts":inactive,
+                    "publisher_authorization":"not_established",
+                    "independently_verified_releases":0,
+                    "publishing_enabled":False}
+        except (OSError,sqlite3.Error):
+            raise HTTPException(503,"Release safety review unavailable") from None
+
     @app.post("/api/security/inventory")
     def security_inventory(data:InventoryRequest):
         if actor(data) not in owners:

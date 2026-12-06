@@ -83,7 +83,7 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
             raise HTTPException(401,"Reopen Mini App from Telegram") from None
     @app.get("/",response_class=HTMLResponse)
     def index():
-        return Path(__file__).with_name("account-portal.html").read_text(encoding="utf-8")
+        return Path(__file__).with_name("account_portal.html").read_text(encoding="utf-8")
     @app.get("/health")
     def health():
         return {"ok":True,"mode":"account-portal"}

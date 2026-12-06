@@ -1,0 +1,56 @@
+import base64,json,sqlite3,tempfile,time,unittest
+from pathlib import Path
+from urllib.parse import urlencode
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
+from fastapi.testclient import TestClient
+from account_portal import make_app,verify
+
+class AccountPortalTests(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        self.db=self.root/"accounts.db"
+        self.prefs=self.root/"prefs.db"
+        self.key=Ed25519PrivateKey.generate()
+        self.public=self.key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
+        self.bot=123456
+        with sqlite3.connect(self.db) as db:
+            db.executescript("CREATE TABLE users(telegram_id INTEGER PRIMARY KEY,active_until INTEGER,suspended INTEGER);CREATE TABLE audit(id INTEGER PRIMARY KEY);")
+            db.execute("INSERT INTO users VALUES(200,?,0)",(int(time.time())+10000,))
+        self.client=TestClient(make_app(self.bot,{100},self.db,self.prefs,public_key=self.public))
+        self.addCleanup(self.client.close)
+    def sign(self,uid=200,clock=None,bot=None):
+        f={"user":json.dumps({"id":uid}),"auth_date":str(int(time.time()) if clock is None else clock)}
+        message=str(self.bot if bot is None else bot)+":WebAppData\n"+"\n".join(f"{k}={v}" for k,v in sorted(f.items()))
+        f["signature"]=base64.urlsafe_b64encode(self.key.sign(message.encode())).decode().rstrip("=")
+        return urlencode(f)
+    def post(self,path,uid=200,**values):
+        return self.client.post(path,json={"init_data":self.sign(uid),**values})
+    def test_personal_status(self):
+        r=self.post("/api/account").json()
+        self.assertEqual(r["role"],"user")
+        self.assertTrue(r["account"]["active"])
+        self.assertNotIn("overall_accounts",r)
+    def test_owner_aggregates(self):
+        self.assertEqual(self.post("/api/account",100).json()["overall_accounts"]["accounts"],1)
+    def test_persistent_preferences(self):
+        self.assertEqual(self.post("/api/preferences",own_activity_notifications=True,timezone="UTC").status_code,200)
+        c=TestClient(make_app(self.bot,{100},self.db,self.prefs,public_key=self.public))
+        with c:
+            self.assertTrue(c.post("/api/account",json={"init_data":self.sign()}).json()["preferences"]["own_activity_notifications"])
+        self.assertFalse(self.post("/api/account",100).json()["preferences"]["own_activity_notifications"])
+    def test_invalid_signature(self):
+        self.assertEqual(self.client.post("/api/account",json={"init_data":"invalid"}).status_code,401)
+    def test_expiry_and_wrong_bot(self):
+        for raw in (self.sign(clock=int(time.time())-301),self.sign(bot=987654)):
+            with self.assertRaises(ValueError):
+                verify(raw,self.bot,public_key=self.public)
+    def test_spoof_rejected(self):
+        self.assertEqual(self.post("/api/account",telegram_id=100).status_code,422)
+    def test_no_publishing_or_key_mutation(self):
+        for path in ("/publish","/api/keys/issue","/api/providers"):
+            self.assertEqual(self.post(path).status_code,404)
+    def test_html_served(self):
+        self.assertIn("Branch",self.client.get("/").text)

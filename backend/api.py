@@ -103,22 +103,29 @@ def _verify_initdata(init_data: str) -> dict | None:
 
 def _verify_initdata_hmac(init_data: str, bot_token: str) -> dict | None:
     """
-    Fallback HMAC verification using bot token (for dev/testing).
+    HMAC-SHA256 verification using bot token (standard Telegram Mini App method).
+    Uses raw (URL-encoded) values in data-check-string, matching Telegram's hash.
     """
     try:
         import hmac as hmac_module
 
-        params = parse_qs(init_data, keep_blank_values=True)
-        hash_val = params.get("hash", [None])[0]
+        # Parse raw pairs without URL-decoding (Telegram hashes raw values)
+        hash_val = None
+        pairs = []
+        for pair in init_data.split("&"):
+            if "=" not in pair:
+                continue
+            k, _, v = pair.partition("=")
+            if k == "hash":
+                hash_val = v
+            else:
+                pairs.append(f"{k}={v}")
+
         if not hash_val:
             return None
 
-        fields = []
-        for k, vals in sorted(params.items()):
-            if k == "hash":
-                continue
-            fields.append(f"{k}={vals[0]}")
-        data_check = "\n".join(fields)
+        pairs.sort()
+        data_check = "\n".join(pairs)
 
         secret = hmac_module.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
         expected = hmac_module.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
@@ -126,10 +133,12 @@ def _verify_initdata_hmac(init_data: str, bot_token: str) -> dict | None:
         if not hmac_module.compare_digest(hash_val, expected):
             return None
 
+        # Decode user field after verification passes
+        params = parse_qs(init_data, keep_blank_values=True)
         user_json = params.get("user", [None])[0]
         if not user_json:
             return None
-        user = json.loads(unquote(user_json))
+        user = json.loads(user_json)
         return user
 
     except Exception:

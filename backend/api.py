@@ -275,6 +275,7 @@ async def api_pages_create(request: web.Request):
 
     body = await request.json()
     title = body.get("title", "").strip()
+    requested_subdomain = body.get("subdomain")
     apk_mode = body.get("apk_mode", "github")  # 'github' | 'custom'
     custom_url = body.get("apk_url", "").strip()
     template = body.get("template", "playstore")  # 'playstore' | 'gov'
@@ -285,6 +286,19 @@ async def api_pages_create(request: web.Request):
 
     if not title:
         return web.json_response({"error": "title required."}, status=400)
+
+    if not cf.is_valid_subdomain(requested_subdomain):
+        return web.json_response({
+            "error": "Enter a subdomain with 1–50 lowercase letters, digits or hyphens. Start and end with a letter or digit."
+        }, status=400)
+
+    conn = db.get_conn()
+    try:
+        taken = conn.execute("SELECT 1 FROM pages WHERE subdomain=?", (requested_subdomain,)).fetchone()
+    finally:
+        conn.close()
+    if taken:
+        return web.json_response({"error": "That subdomain is already taken."}, status=409)
 
     cf_accs = _get_cf_accounts()
     gh_accs = _get_gh_accounts()
@@ -325,6 +339,7 @@ async def api_pages_create(request: web.Request):
             title=title,
             apk_url=apk_url,
             page_id=0,  # placeholder; not needed by CF deploy
+            requested_subdomain=requested_subdomain,
             notify_base_url=notify_base,
             template=template,
         )
@@ -349,6 +364,8 @@ async def api_pages_create(request: web.Request):
             "telegram_delivery": telegram_delivery,
         })
 
+    except cf.SubdomainTakenError as exc:
+        return web.json_response({"error": str(exc)}, status=409)
     except Exception as e:
         logger.exception("create_page error")
         return web.json_response({"error": str(e)}, status=500)

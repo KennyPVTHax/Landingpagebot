@@ -31,6 +31,7 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 <div class="panel" id="createPagePanel">
 <h3>Create new page</h3>
 <label class="field">Page title<input id="pageTitle" placeholder="App name"></label>
+<label class="field">Subdomain<input id="pageSubdomain" placeholder="my-app" maxlength="50" autocapitalize="none" spellcheck="false"><small>.pages.dev</small></label>
 <p style="font-size:12px;color:var(--muted);margin:14px 0 8px;font-weight:600;letter-spacing:.04em;text-transform:uppercase">Choose template</p>
 <div id="templatePicker" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px">
   <button type="button" class="tpl-opt selected" data-tpl="playstore" style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:12px;border-radius:10px;border:2px solid var(--accent);background:#1e2d46;text-align:left">
@@ -177,11 +178,16 @@ byId("createPageBtn").onclick=async()=>{
   if(!verified)return;
   const title=byId("pageTitle").value.trim();
   if(!title){byId("createPageStatus").textContent="Page title required.";return;}
+  const subdomain=byId("pageSubdomain").value.trim();
+  if(!/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/.test(subdomain)){
+    byId("createPageStatus").textContent="Enter a subdomain using lowercase letters, digits or hyphens. Start and end with a letter or digit.";
+    return;
+  }
   const mode=byId("apkMode").value;
   byId("createPageBtn").disabled=true;
   byId("createPageStatus").textContent="⏳ Building your website… (this may take 20–40 seconds)";
   try{
-    const body={title,apk_mode:mode==="chat"?"github":mode,template:byId("pageTemplate").value};
+    const body={title,subdomain,apk_mode:mode==="chat"?"github":mode,template:byId("pageTemplate").value};
     if(mode==="custom"){
       body.apk_url=byId("apkUrl").value.trim();
     } else if(mode==="github"){
@@ -207,6 +213,7 @@ byId("createPageBtn").onclick=async()=>{
       byId("createPageStatus").append(" · "+notificationMessage(r.telegram_delivery));
     }
     byId("pageTitle").value="";
+    byId("pageSubdomain").value="";
     byId("apkFile").value="";
     byId("apkUrl").value="";
     loadPages();

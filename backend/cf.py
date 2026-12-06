@@ -563,6 +563,16 @@ def _page_analytics(domain: str, apk_url: str) -> str:
 </script>"""
 
 
+class SubdomainTakenError(RuntimeError):
+    """Cloudflare cannot assign the exact requested hostname."""
+
+
+def is_valid_subdomain(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?", value
+    ) is not None
+
+
 async def cf_deploy_page(
     cf_idx: int,
     title: str,
@@ -572,11 +582,16 @@ async def cf_deploy_page(
     template: str = "playstore",
     *,
     project_name: str | None = None,
+    requested_subdomain: str | None = None,
 ) -> tuple:
     """Deploy static assets and verify that production serves this revision."""
     cf = _get_cf(cf_idx)
     api_token = cf["api_token"]
     account_id = cf["account_id"]
+    if requested_subdomain is not None:
+        if project_name is not None or not is_valid_subdomain(requested_subdomain):
+            raise ValueError("Invalid subdomain for a new project.")
+        project_name = requested_subdomain
     if project_name is None:
         slug = _title_to_slug(title)[:40].strip("-") or "page"
         project_name = f"{slug}-{secrets.token_hex(4)}"
@@ -611,15 +626,29 @@ async def cf_deploy_page(
     headers = _headers(api_token)
     async with httpx.AsyncClient(timeout=10) as client:
         response = await client.get(f"{projects_url}/{project_name}", headers=headers)
+        if requested_subdomain is not None and response.is_success:
+            raise SubdomainTakenError("That subdomain is already taken.")
         if response.status_code == 404:
             response = await client.post(
                 projects_url, headers=headers,
                 json={"name": project_name, "production_branch": "main"},
             )
+        if requested_subdomain is not None and (
+            response.status_code == 409
+            or (response.status_code == 400 and re.search(r"already (exists|taken|in use)|not available", response.text, re.I))
+        ):
+            raise SubdomainTakenError("That subdomain is already taken.")
         response.raise_for_status()
         project = response.json()["result"]
         production_branch = project["production_branch"]
         domain = project["subdomain"]
+        if requested_subdomain is not None and domain != f"{requested_subdomain}.pages.dev":
+            if project.get("name") == project_name:
+                try:
+                    await cf_delete_page(cf_idx, project_name)
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not clean up the unused Pages project")
+            raise SubdomainTakenError("That subdomain is already taken.")
         if not re.fullmatch(r"[a-z0-9-]+\.pages\.dev", domain):
             raise RuntimeError("Cloudflare Pages returned an unexpected production hostname.")
 

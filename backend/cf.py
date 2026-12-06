@@ -443,8 +443,6 @@ def _build_gov_html(title: str, apk_url: str, page_id: int,
          f'downloadHref: "{apk_url}"'),
         ('fileName:    "NextGen mParivahan.apk",',
          f'fileName:    "{fname}",'),
-        ('<!-- CTA card — "Get the NextGen mParivahan App" -->',
-         f'<!-- CTA card — "{safe_title}" -->'),
     ]
 
     for old, new in subs:

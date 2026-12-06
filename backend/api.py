@@ -166,6 +166,10 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
         tg_user = _verify_initdata_hmac(init_data, MINI_APP_SECRET)
 
     if tg_user is None:
+        logger.warning("Auth failed. init_data length=%d, has_hash=%s, has_signature=%s",
+                       len(init_data),
+                       "hash=" in init_data,
+                       "signature=" in init_data)
         return None, None
 
     tg_id = int(tg_user["id"])

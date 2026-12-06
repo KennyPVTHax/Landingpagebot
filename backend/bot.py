@@ -7,13 +7,14 @@ from aiogram import Bot, Dispatcher, Router, F
 from aiogram.types import Message, BotCommand
 from aiogram.filters import Command, CommandStart
 from aiogram.enums import ParseMode
+from aiogram.client.default import DefaultBotProperties
 
 import db
 from config import BOT_TOKEN, ADMIN_IDS
 
 log = logging.getLogger(__name__)
 
-bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
+bot = Bot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 dp  = Dispatcher()
 router = Router()
 dp.include_router(router)

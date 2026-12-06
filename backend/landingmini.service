@@ -1,0 +1,18 @@
+[Unit]
+Description=LandingMini — Telegram Mini App Backend
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/root/landingmini
+ExecStart=/root/landingmini/venv/bin/python main.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=landingmini
+EnvironmentFile=/root/landingmini/.env
+
+[Install]
+WantedBy=multi-user.target

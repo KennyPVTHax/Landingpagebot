@@ -1,0 +1,193 @@
+"""
+bot.py — aiogram Telegram bot (admin commands + download alerts)
+"""
+import logging
+import asyncio
+from aiogram import Bot, Dispatcher, Router, F
+from aiogram.types import Message, BotCommand
+from aiogram.filters import Command, CommandStart
+from aiogram.enums import ParseMode
+
+import db
+from config import BOT_TOKEN, ADMIN_IDS
+
+log = logging.getLogger(__name__)
+
+bot = Bot(token=BOT_TOKEN, parse_mode=ParseMode.HTML)
+dp  = Dispatcher()
+router = Router()
+dp.include_router(router)
+
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
+
+def is_admin(msg: Message) -> bool:
+    return msg.from_user.id in ADMIN_IDS
+
+
+async def send_download_alert(telegram_id: int, page_title: str, subdomain: str):
+    """Send notification to page owner when someone clicks Download."""
+    try:
+        await bot.send_message(
+            telegram_id,
+            f"📥 <b>APK Downloaded!</b>\n\n"
+            f"Page: <b>{page_title}</b>\n"
+            f"Site: <code>{subdomain}.pages.dev</code>\n\n"
+            f"Someone just tapped the download button on your landing page! 🎉"
+        )
+    except Exception as e:
+        log.warning("send_download_alert failed for %s: %s", telegram_id, e)
+
+
+# ── User commands ──────────────────────────────────────────────────────────────
+
+@router.message(CommandStart())
+async def cmd_start(msg: Message):
+    user = db.get_or_create_user(msg.from_user.id, msg.from_user.first_name or "")
+    active = db.is_user_active(user)
+
+    if active:
+        pages = db.get_user_pages(msg.from_user.id)
+        active_pages = [p for p in pages if p["enabled"]]
+        await msg.answer(
+            f"👋 Welcome back, <b>{msg.from_user.first_name}</b>!\n\n"
+            f"✅ Access active\n"
+            f"📄 Pages: {len(active_pages)}/{user['slot_quota']}\n\n"
+            f"Use the Mini App to manage your landing pages.",
+        )
+    else:
+        await msg.answer(
+            f"👋 Hey <b>{msg.from_user.first_name}</b>!\n\n"
+            f"🔑 You need an access key to use this bot.\n"
+            f"Use /redeem &lt;key&gt; to activate your account.",
+        )
+
+
+@router.message(Command("redeem"))
+async def cmd_redeem(msg: Message):
+    parts = msg.text.split(maxsplit=1)
+    if len(parts) < 2:
+        await msg.answer("Usage: /redeem &lt;your-key&gt;")
+        return
+
+    key = parts[1].strip()
+    err = db.redeem_key(key, msg.from_user.id, msg.from_user.first_name or "")
+    if err:
+        await msg.answer(f"❌ {err}")
+    else:
+        user = db.get_user(msg.from_user.id)
+        import datetime
+        exp = datetime.datetime.fromtimestamp(user["active_until"]).strftime("%d %b %Y")
+        await msg.answer(
+            f"✅ <b>Key redeemed!</b>\n\n"
+            f"Access valid until: <b>{exp}</b>\n"
+            f"Page slots: <b>{user['slot_quota']}</b>\n\n"
+            f"Open the Mini App to create your first landing page! 🚀"
+        )
+
+
+@router.message(Command("mypages"))
+async def cmd_mypages(msg: Message):
+    pages = db.get_user_pages(msg.from_user.id)
+    active = [p for p in pages if p["enabled"]]
+    if not active:
+        await msg.answer("You have no active pages. Use the Mini App to create one.")
+        return
+
+    lines = ["📄 <b>Your Pages:</b>\n"]
+    for p in active:
+        lines.append(
+            f"• <b>{p['title']}</b>\n"
+            f"  🔗 <code>{p['subdomain']}.pages.dev</code>\n"
+            f"  ID: {p['id']}"
+        )
+    await msg.answer("\n".join(lines))
+
+
+# ── Admin commands ─────────────────────────────────────────────────────────────
+
+@router.message(Command("genkey"))
+async def cmd_genkey(msg: Message):
+    if not is_admin(msg):
+        return
+
+    # /genkey <days> <slots> <uses>
+    # e.g. /genkey 30 2 1
+    parts = msg.text.split()
+    try:
+        days  = int(parts[1]) if len(parts) > 1 else 30
+        slots = int(parts[2]) if len(parts) > 2 else 2
+        uses  = int(parts[3]) if len(parts) > 3 else 1
+    except (ValueError, IndexError):
+        await msg.answer("Usage: /genkey &lt;days&gt; &lt;slots&gt; &lt;uses&gt;")
+        return
+
+    key = db.create_access_key(days, slots, uses)
+    await msg.answer(
+        f"🔑 <b>New Access Key</b>\n\n"
+        f"<code>{key}</code>\n\n"
+        f"Duration: {days} days | Slots: {slots} | Uses: {uses}"
+    )
+
+
+@router.message(Command("stats"))
+async def cmd_stats(msg: Message):
+    if not is_admin(msg):
+        return
+
+    conn = db.get_conn()
+    total_users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    active_users = conn.execute(
+        "SELECT COUNT(*) FROM users WHERE active_until > strftime('%s','now')"
+    ).fetchone()[0]
+    total_pages = conn.execute(
+        "SELECT COUNT(*) FROM pages WHERE enabled=1"
+    ).fetchone()[0]
+    conn.close()
+
+    await msg.answer(
+        f"📊 <b>Stats</b>\n\n"
+        f"👥 Total users: <b>{total_users}</b>\n"
+        f"✅ Active users: <b>{active_users}</b>\n"
+        f"📄 Active pages: <b>{total_pages}</b>"
+    )
+
+
+@router.message(Command("suspend"))
+async def cmd_suspend(msg: Message):
+    if not is_admin(msg):
+        return
+    parts = msg.text.split()
+    if len(parts) < 2:
+        await msg.answer("Usage: /suspend &lt;telegram_id&gt;")
+        return
+    tid = int(parts[1])
+    conn = db.get_conn()
+    conn.execute("UPDATE users SET suspended=1 WHERE telegram_id=?", (tid,))
+    conn.commit()
+    conn.close()
+    await msg.answer(f"✅ User {tid} suspended.")
+
+
+@router.message(Command("unsuspend"))
+async def cmd_unsuspend(msg: Message):
+    if not is_admin(msg):
+        return
+    parts = msg.text.split()
+    if len(parts) < 2:
+        await msg.answer("Usage: /unsuspend &lt;telegram_id&gt;")
+        return
+    tid = int(parts[1])
+    conn = db.get_conn()
+    conn.execute("UPDATE users SET suspended=0 WHERE telegram_id=?", (tid,))
+    conn.commit()
+    conn.close()
+    await msg.answer(f"✅ User {tid} unsuspended.")
+
+
+async def set_commands():
+    await bot.set_my_commands([
+        BotCommand(command="start",    description="Start / check status"),
+        BotCommand(command="redeem",   description="Redeem access key"),
+        BotCommand(command="mypages",  description="List your pages"),
+    ])

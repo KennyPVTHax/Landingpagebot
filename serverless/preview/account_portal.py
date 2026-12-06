@@ -1,0 +1,112 @@
+"""BranchWeb account portal: read-only account data and personal preferences.
+
+No access grants, APK operations, URL handling, tracking, credentials or external
+provider integration. Telegram public-key validation does not trust the bot token.
+Mount only behind HTTPS at /account/; the ASGI listener must stay on loopback.
+"""
+import base64
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import parse_qsl
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+from account_preferences import Preferences
+from workspace_api import read_summary
+
+TELEGRAM_KEY = bytes.fromhex("e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d")
+
+def verify(raw, bot_id, *, public_key=TELEGRAM_KEY, now=None):
+    try:
+        if not raw or len(raw)>16384 or not 0<bot_id<2**52:
+            raise ValueError()
+        pairs=parse_qsl(raw,keep_blank_values=True,strict_parsing=True,max_num_fields=64,encoding="utf-8",errors="strict")
+        fields=dict(pairs)
+        if len(fields)!=len(pairs):
+            raise ValueError()
+        signature=fields.pop("signature")
+        fields.pop("hash",None)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{86}={0,2}",signature):
+            raise ValueError()
+        sig=base64.urlsafe_b64decode(signature.rstrip("=")+"==")
+        message=str(bot_id)+":WebAppData\n"+"\n".join(f"{k}={v}" for k,v in sorted(fields.items()))
+        Ed25519PublicKey.from_public_bytes(public_key).verify(sig,message.encode())
+        clock=int(time.time()) if now is None else now
+        if not -30<=clock-int(fields["auth_date"])<=300:
+            raise ValueError()
+        uid=json.loads(fields["user"])["id"]
+        if type(uid) is not int or not 0<uid<2**52:
+            raise ValueError()
+        return uid
+    except (ValueError,KeyError,TypeError,OverflowError,InvalidSignature) as exc:
+        raise ValueError("Invalid or expired Telegram signature") from exc
+
+def account(database, uid):
+    with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+        db.execute("PRAGMA query_only=ON")
+        row=db.execute("SELECT active_until,suspended FROM users WHERE telegram_id=?",(uid,)).fetchone()
+    return {"registered":row is not None,"active":bool(row and not row[1] and row[0]>int(time.time())),
+            "expires_at":row[0] if row else None,"suspended":bool(row and row[1])}
+
+class Request(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    init_data:str=Field(min_length=1,max_length=16384)
+
+class PreferenceRequest(Request):
+    own_activity_notifications:bool=Field(strict=True)
+    timezone:Literal["Asia/Kolkata","UTC"]
+
+def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
+    if not owners or not 0<bot_id<2**52:
+        raise ValueError("Bot ID and owner allowlist required")
+    store=Preferences(preferences)
+    app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
+    @app.middleware("http")
+    async def headers(request,call_next):
+        r=await call_next(request)
+        r.headers["Cache-Control"]="no-store"
+        r.headers["X-Content-Type-Options"]="nosniff"
+        r.headers["Referrer-Policy"]="no-referrer"
+        return r
+    def actor(data):
+        try:
+            return verify(data.init_data,bot_id,public_key=public_key)
+        except ValueError:
+            raise HTTPException(401,"Reopen Mini App from Telegram") from None
+    @app.get("/",response_class=HTMLResponse)
+    def index():
+        return Path(__file__).with_name("account-portal.html").read_text(encoding="utf-8")
+    @app.get("/health")
+    def health():
+        return {"ok":True,"mode":"account-portal"}
+    @app.post("/api/account")
+    def get_account(data:Request):
+        uid=actor(data)
+        try:
+            result={"role":"owner" if uid in owners else "user","account":account(database,uid),"preferences":store.get(uid)}
+            if uid in owners:
+                result["overall_accounts"]=read_summary(Path(database))
+            return result
+        except sqlite3.Error:
+            raise HTTPException(503,"Account database unavailable") from None
+    @app.post("/api/preferences")
+    def update_preferences(data:PreferenceRequest):
+        uid=actor(data)
+        try:
+            return store.set(uid,own_activity_notifications=data.own_activity_notifications,timezone=data.timezone)
+        except sqlite3.Error:
+            raise HTTPException(503,"Settings database unavailable") from None
+    return app
+
+def configured_app():
+    return make_app(int(os.environ["BRANCHWEB_BOT_ID"]),
+                    frozenset(int(v) for v in os.environ["BRANCHWEB_OWNER_IDS"].split(",")),
+                    Path(os.environ["BRANCHWEB_ACCOUNT_DB"]),Path(os.environ["BRANCHWEB_PREF_DB"]))

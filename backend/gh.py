@@ -2,8 +2,25 @@
 gh.py — GitHub Releases APK upload helpers
 """
 import httpx
+import json
 import os
-from config import GH_ACCOUNTS
+from config import GH_ACCOUNTS as _GH_ACCOUNTS_ENV
+
+
+def _gh_accounts():
+    """Lazy-load GH accounts: DB first, .env fallback."""
+    try:
+        import db as _db
+        raw = _db.get_config("gh_accounts")
+        if raw:
+            return json.loads(raw)
+    except Exception:
+        pass
+    return _GH_ACCOUNTS_ENV
+
+
+def _get_gh(idx: int) -> dict:
+    return _gh_accounts()[idx]
 
 
 def _headers(token: str) -> dict:
@@ -16,7 +33,7 @@ def _headers(token: str) -> dict:
 
 async def gh_create_release(gh_idx: int, tag: str, name: str) -> dict:
     """Create a GitHub release. Returns release dict with id and upload_url."""
-    gh = GH_ACCOUNTS[gh_idx]
+    gh = _get_gh(gh_idx)
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.post(
             f"https://api.github.com/repos/{gh['owner']}/{gh['repo']}/releases",
@@ -34,7 +51,7 @@ async def gh_create_release(gh_idx: int, tag: str, name: str) -> dict:
 
 async def gh_upload_apk(gh_idx: int, release_id: int, apk_bytes: bytes, filename: str) -> str:
     """Upload APK bytes to a release. Returns download URL."""
-    gh = GH_ACCOUNTS[gh_idx]
+    gh = _get_gh(gh_idx)
     upload_url = (
         f"https://uploads.github.com/repos/{gh['owner']}/{gh['repo']}"
         f"/releases/{release_id}/assets?name={filename}"
@@ -54,7 +71,7 @@ async def gh_upload_apk(gh_idx: int, release_id: int, apk_bytes: bytes, filename
 
 async def gh_get_latest_release_url(gh_idx: int) -> str | None:
     """Get the APK download URL from the latest release."""
-    gh = GH_ACCOUNTS[gh_idx]
+    gh = _get_gh(gh_idx)
     async with httpx.AsyncClient(timeout=20) as client:
         r = await client.get(
             f"https://api.github.com/repos/{gh['owner']}/{gh['repo']}/releases/latest",
@@ -71,7 +88,7 @@ async def gh_get_latest_release_url(gh_idx: int) -> str | None:
 
 
 async def gh_delete_release(gh_idx: int, release_id: int):
-    gh = GH_ACCOUNTS[gh_idx]
+    gh = _get_gh(gh_idx)
     async with httpx.AsyncClient(timeout=20) as client:
         await client.delete(
             f"https://api.github.com/repos/{gh['owner']}/{gh['repo']}/releases/{release_id}",

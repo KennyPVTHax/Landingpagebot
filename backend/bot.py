@@ -1,10 +1,12 @@
 """
-bot.py — aiogram Telegram bot (admin commands + download alerts)
+bot.py — aiogram Telegram bot (admin commands + download alerts + APK via chat)
 """
 import logging
 import asyncio
+import json
+import time
 from aiogram import Bot, Dispatcher, Router, F
-from aiogram.types import Message, BotCommand
+from aiogram.types import Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.filters import Command, CommandStart
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
@@ -184,6 +186,146 @@ async def cmd_unsuspend(msg: Message):
     conn.commit()
     conn.close()
     await msg.answer(f"✅ User {tid} unsuspended.")
+
+
+# ── APK via chat ──────────────────────────────────────────────────────────────
+
+@router.message(F.document)
+async def handle_document(msg: Message):
+    """User sends an APK file directly in chat → upload to GH → update/create page."""
+    doc = msg.document
+    if not doc or not (doc.file_name or "").lower().endswith(".apk"):
+        return  # ignore non-APK documents
+
+    tg_id = msg.from_user.id
+    user = db.get_or_create_user(tg_id, msg.from_user.first_name or "")
+
+    if not db.is_user_active(user):
+        await msg.answer("❌ Your account is not active. Use /redeem &lt;key&gt; first.")
+        return
+
+    pages = [p for p in db.get_user_pages(tg_id) if p["enabled"]]
+    if not pages:
+        await msg.answer(
+            "⚠️ You have no active pages.\n"
+            "Create a page first via the Mini App, then send the APK here to update it."
+        )
+        return
+
+    if len(pages) == 1:
+        # Auto-assign to the only page
+        await _apk_upload_and_update(msg, pages[0], doc)
+    else:
+        # Ask user which page
+        buttons = [
+            [InlineKeyboardButton(
+                text=f"📄 {p['title']} ({p['subdomain']})",
+                callback_data=f"apk_page:{p['id']}:{doc.file_id}"
+            )]
+            for p in pages
+        ]
+        kb = InlineKeyboardMarkup(inline_keyboard=buttons)
+        await msg.answer(
+            "📱 Which page should this APK update?",
+            reply_markup=kb
+        )
+
+
+@router.callback_query(F.data.startswith("apk_page:"))
+async def apk_page_callback(cb: CallbackQuery):
+    """Callback when user picks a page for APK update."""
+    _, page_id_str, file_id = cb.data.split(":", 2)
+    page = db.get_page_by_id(int(page_id_str))
+    if not page:
+        await cb.answer("Page not found.", show_alert=True)
+        return
+
+    tg_id = cb.from_user.id
+    user_pages = db.get_user_pages(tg_id)
+    if not any(p["id"] == int(page_id_str) for p in user_pages):
+        await cb.answer("Not your page.", show_alert=True)
+        return
+
+    await cb.message.edit_text(f"⏳ Uploading APK to <b>{page['title']}</b>...")
+
+    # Reconstruct a fake document object for reuse
+    class FakeDoc:
+        def __init__(self, fid): self.file_id = fid; self.file_name = "app.apk"
+
+    await _apk_upload_and_update(cb.message, page, FakeDoc(file_id), tg_id=tg_id)
+    await cb.answer()
+
+
+async def _apk_upload_and_update(msg: Message, page: dict, doc, tg_id: int = None):
+    """Download APK, upload to GH releases, redeploy CF page."""
+    import cf as cf_module
+    import gh as gh_module
+
+    if tg_id is None:
+        tg_id = msg.from_user.id
+
+    status_msg = await msg.answer(
+        f"⏳ Uploading APK for <b>{page['title']}</b>...\n"
+        f"This may take 30-60 seconds."
+    )
+
+    try:
+        # Download APK bytes from Telegram
+        file = await bot.get_file(doc.file_id)
+        apk_bytes = await bot.download_file(file.file_path)
+        apk_bytes = apk_bytes.read()
+
+        gh_idx = page["gh_account_idx"]
+
+        # Check if GH configured
+        gh_accs = gh_module._gh_accounts()
+        if not gh_accs:
+            await status_msg.edit_text(
+                "❌ GitHub not configured yet.\n"
+                "Owner must add GH accounts in Settings."
+            )
+            return
+
+        # Create GH release + upload APK
+        tag = f"release-{int(time.time())}"
+        rel = await gh_module.gh_create_release(gh_idx, tag, page["title"])
+        fname = f"{page['title'].replace(' ', '_')}.apk"
+        apk_url = await gh_module.gh_upload_apk(gh_idx, rel["id"], apk_bytes, fname)
+
+        # Update DB
+        conn = db.get_conn()
+        conn.execute(
+            "UPDATE pages SET apk_url=?, apk_mode='github' WHERE id=?",
+            (apk_url, page["id"])
+        )
+        conn.commit()
+        conn.close()
+
+        # Redeploy CF page with new APK URL
+        cf_accs = cf_module._cf_accounts()
+        if cf_accs:
+            cf_idx = page["cf_account_idx"]
+            notify_base = "https://studio.nemesispanel.shop"
+            await cf_module.cf_deploy_page(
+                cf_idx=cf_idx,
+                title=page["title"],
+                apk_url=apk_url,
+                page_id=page["id"],
+                notify_base_url=notify_base,
+            )
+
+        db.audit(tg_id, "apk_update_via_chat", f"page_id={page['id']}")
+
+        await status_msg.edit_text(
+            f"✅ <b>APK Updated!</b>\n\n"
+            f"Page: <b>{page['title']}</b>\n"
+            f"Site: <code>{page['subdomain']}.pages.dev</code>\n"
+            f"APK: <a href='{apk_url}'>Download link</a>"
+        )
+
+    except Exception as e:
+        logging.exception("APK upload via chat failed")
+        await status_msg.edit_text(f"❌ Upload failed: {e}")
 
 
 async def set_commands():

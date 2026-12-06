@@ -16,8 +16,31 @@ import db
 import cf
 import gh
 from config import (
-    ADMIN_IDS, CF_ACCOUNTS, GH_ACCOUNTS, INTERNAL_TOKEN, MINI_APP_SECRET
+    ADMIN_IDS, CF_ACCOUNTS as _CF_ENV, GH_ACCOUNTS as _GH_ENV,
+    INTERNAL_TOKEN, MINI_APP_SECRET
 )
+
+
+def _get_cf_accounts():
+    """CF accounts from DB if set, else .env fallback."""
+    raw = db.get_config("cf_accounts")
+    if raw:
+        try:
+            return json.loads(raw)
+        except Exception:
+            pass
+    return _CF_ENV
+
+
+def _get_gh_accounts():
+    """GH accounts from DB if set, else .env fallback."""
+    raw = db.get_config("gh_accounts")
+    if raw:
+        try:
+            return json.loads(raw)
+        except Exception:
+            pass
+    return _GH_ENV
 
 logger = logging.getLogger(__name__)
 
@@ -141,9 +164,11 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
     db_user = db.get_or_create_user(tg_id, name.strip())
 
     # Assign CF/GH accounts deterministically if not yet assigned
-    if db_user["cf_account_idx"] is None and CF_ACCOUNTS:
-        cf_idx = tg_id % len(CF_ACCOUNTS)
-        gh_idx = tg_id % len(GH_ACCOUNTS) if GH_ACCOUNTS else 0
+    cf_accs = _get_cf_accounts()
+    gh_accs = _get_gh_accounts()
+    if db_user["cf_account_idx"] is None and cf_accs:
+        cf_idx = tg_id % len(cf_accs)
+        gh_idx = tg_id % len(gh_accs) if gh_accs else 0
         db.set_user_accounts(tg_id, cf_idx, gh_idx)
         db_user["cf_account_idx"] = cf_idx
         db_user["gh_account_idx"] = gh_idx
@@ -284,8 +309,12 @@ async def api_pages_create(request: web.Request):
     if not title:
         return web.json_response({"error": "title required."}, status=400)
 
-    cf_idx = db_user.get("cf_account_idx") or (tg_id % len(CF_ACCOUNTS))
-    gh_idx = db_user.get("gh_account_idx") or (tg_id % len(GH_ACCOUNTS)) if GH_ACCOUNTS else 0
+    cf_accs = _get_cf_accounts()
+    gh_accs = _get_gh_accounts()
+    if not cf_accs:
+        return web.json_response({"error": "CF not configured. Owner must add CF accounts in Settings."}, status=503)
+    cf_idx = db_user.get("cf_account_idx") or (tg_id % len(cf_accs))
+    gh_idx = db_user.get("gh_account_idx") or (tg_id % len(gh_accs)) if gh_accs else 0
 
     apk_url = ""
     gh_release_id = ""

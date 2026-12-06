@@ -8,7 +8,25 @@ import random
 import zipfile
 import io
 import json
-from config import CF_ACCOUNTS
+from config import CF_ACCOUNTS as _CF_ACCOUNTS_ENV
+
+
+def _cf_accounts():
+    """Lazy-load CF accounts: DB first, .env fallback."""
+    try:
+        import db as _db
+        raw = _db.get_config("cf_accounts")
+        if raw:
+            return json.loads(raw)
+    except Exception:
+        pass
+    return _CF_ACCOUNTS_ENV
+
+
+# Keep CF_ACCOUNTS as a property-like accessor for backwards compat
+def _get_cf(idx: int) -> dict:
+    accs = _cf_accounts()
+    return accs[idx]
 
 
 def _headers(api_token: str) -> dict:
@@ -102,7 +120,7 @@ async def cf_deploy_page(
     Deploy a Cloudflare Pages site.
     Returns {"subdomain": ..., "url": ..., "project_name": ...}
     """
-    cf = CF_ACCOUNTS[cf_idx]
+    cf = _get_cf(cf_idx)
     api_token   = cf["api_token"]
     account_id  = cf["account_id"]
     pages_proj  = cf["pages_project"]   # base project name; we suffix with slug
@@ -142,7 +160,7 @@ async def cf_deploy_page(
 
 
 async def cf_delete_page(cf_idx: int, project_name: str):
-    cf = CF_ACCOUNTS[cf_idx]
+    cf = _get_cf(cf_idx)
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.delete(
             f"https://api.cloudflare.com/client/v4/accounts/{cf['account_id']}/pages/projects/{project_name}",
@@ -155,7 +173,7 @@ async def cf_delete_page(cf_idx: int, project_name: str):
 
 async def cf_d1_insert(cf_idx: int, page_id: int, subdomain: str, apk_url: str):
     """Write a row to D1 (optional metadata store)."""
-    cf = CF_ACCOUNTS[cf_idx]
+    cf = _get_cf(cf_idx)
     if not cf.get("d1_id"):
         return  # D1 not configured for this account
 
@@ -175,7 +193,7 @@ async def cf_worker_deploy(cf_idx: int, project_name: str, notify_internal_url: 
     Deploy / update a lightweight CF Worker that proxies download notifications.
     Optional — only if worker_name is configured.
     """
-    cf = CF_ACCOUNTS[cf_idx]
+    cf = _get_cf(cf_idx)
     if not cf.get("worker_name"):
         return
 

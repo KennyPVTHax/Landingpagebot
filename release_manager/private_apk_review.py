@@ -1,8 +1,8 @@
 """Private, local APK integrity review. Never uploads, installs or publishes files.
 
 Expected package and signer must come from a separately established publisher
-record, not from the APK being examined. A passing result is not a malware
-assessment or authorization to distribute the file.
+record, not from the APK being examined. ClamAV screening is required; no
+finding is not proof of safety or authorization to distribute the file.
 """
 import argparse
 import json
@@ -10,11 +10,34 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import tempfile
 
 from release_manager.apk import InvalidApk, digest_file, verified_metadata
 
 LIMIT = 20 * 1024 * 1024
+
+def malware_screen(path):
+    """Required local scan; no external submission or detection details exposed."""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/clamscan", "--no-summary", "--official-db-only=yes",
+             "--fail-if-cvd-older-than=7", "--alert-exceeds-max=yes",
+             "--alert-encrypted=yes", "--max-filesize=320M",
+             "--max-scansize=400M", "--max-files=10000",
+             str(path)],
+            capture_output=True, text=True, timeout=120, check=False,
+            env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C"},
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InvalidApk("Required malware screening unavailable") from exc
+    if result.returncode == 1:
+        raise InvalidApk("File blocked by malware screening")
+    if result.returncode != 0 or result.stderr.strip() or not any(
+        line.strip() == f"{path}: OK" for line in result.stdout.splitlines()
+    ):
+        raise InvalidApk("Required malware screening incomplete or unavailable")
+
 
 def review(path, expected_package, expected_signer, *, apksigner="apksigner", aapt="aapt"):
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+", expected_package):
@@ -45,6 +68,7 @@ def review(path, expected_package, expected_signer, *, apksigner="apksigner", aa
             size = copy.stat().st_size
             if not 0 < size <= LIMIT or size != st.st_size:
                 raise InvalidApk("APK size changed or exceeds limit")
+            malware_screen(copy)
             metadata = verified_metadata(copy, apksigner, aapt)
             if metadata["package_name"] != expected_package:
                 raise InvalidApk("Package does not match independent publisher record")
@@ -52,7 +76,7 @@ def review(path, expected_package, expected_signer, *, apksigner="apksigner", aa
                 raise InvalidApk("Signer does not match independent publisher record")
             return {"integrity_check": "passed", "size_bytes": size,
                     "sha256": digest_file(copy), "package_name": metadata["package_name"],
-                    "signer_sha256": expected, "malware_screening": "not_performed",
+                    "signer_sha256": expected, "malware_screening": "no_known_threat_detected",
                     "distribution_authorized": False}
     except OSError as exc:
         raise InvalidApk("Cannot read a regular local APK") from exc

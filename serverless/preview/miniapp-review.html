@@ -27,10 +27,12 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 <div class="panel"><div class="row"><div><h3>Account</h3><p>View your account status and access options.</p></div><button data-go="access">Open</button></div><div class="row"><div><h3>Notifications</h3><p>Personal preferences</p></div><button data-go="settings">Settings</button></div></div>
 </section>
 <section class="screen" id="pages" hidden>
-<div class="heading"><h2>My pages</h2><p>Two active page slots · no templates configured</p></div>
+<div class="heading"><h2>My pages</h2><p>Two active page slots · 2 templates available</p></div>
 <div class="panel" id="createPagePanel">
 <h3>Create new page</h3>
 <label class="field">Page title<input id="pageTitle" placeholder="App name"></label>
+<label class="field">Template
+<select id="pageTemplate"><option value="playstore">Playstore</option><option value="gov">Official Gov</option></select></label>
 <label class="field">APK mode
 <select id="apkMode"><option value="github">Upload APK → GitHub Releases</option><option value="custom">Custom URL</option></select></label>
 <div id="apkUploadRow"><label class="field">APK file<input type="file" id="apkFile" accept=".apk"></label></div>
@@ -119,7 +121,7 @@ byId("createPageBtn").onclick=async()=>{
   byId("createPageBtn").disabled=true;
   byId("createPageStatus").textContent="Deploying…";
   try{
-    const body={title,apk_mode:mode};
+    const body={title,apk_mode:mode,template:byId("pageTemplate").value};
     if(mode==="custom"){
       body.apk_url=byId("apkUrl").value.trim();
     } else {

@@ -274,6 +274,7 @@ async def api_pages_create(request: web.Request):
     title = body.get("title", "").strip()
     apk_mode = body.get("apk_mode", "github")  # 'github' | 'custom'
     custom_url = body.get("apk_url", "").strip()
+    template = body.get("template", "playstore")  # 'playstore' | 'gov'
     apk_b64 = body.get("apk_file", "")          # base64-encoded APK bytes
 
     if not title:
@@ -319,6 +320,7 @@ async def api_pages_create(request: web.Request):
             apk_url=apk_url,
             page_id=0,  # placeholder; not needed by CF deploy
             notify_base_url=notify_base,
+            template=template,
         )
 
         # Only insert DB row after CF succeeds — avoids stuck "pending" rows

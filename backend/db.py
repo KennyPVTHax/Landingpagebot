@@ -50,6 +50,7 @@ def init_db():
         apk_mode        TEXT NOT NULL DEFAULT 'github',
         apk_url         TEXT DEFAULT '',
         gh_release_id   TEXT DEFAULT '',
+        template        TEXT NOT NULL DEFAULT 'playstore',
         cf_account_idx  INTEGER NOT NULL,
         gh_account_idx  INTEGER NOT NULL,
         enabled         INTEGER DEFAULT 1,
@@ -77,6 +78,9 @@ def init_db():
         updated_at INTEGER DEFAULT (strftime('%s','now'))
     );
     """)
+    conn.execute("BEGIN IMMEDIATE")
+    if not any(row["name"] == "template" for row in conn.execute("PRAGMA table_info(pages)")):
+        conn.execute("ALTER TABLE pages ADD COLUMN template TEXT NOT NULL DEFAULT 'playstore'")
     conn.commit()
     conn.close()
 
@@ -171,13 +175,13 @@ def count_user_pages(telegram_id: int) -> int:
 
 def create_page(telegram_id: int, subdomain: str, project_name: str,
                 title: str, apk_mode: str, apk_url: str,
-                cf_idx: int, gh_idx: int) -> int:
+                cf_idx: int, gh_idx: int, template: str = "playstore") -> int:
     conn = get_conn()
     user = conn.execute("SELECT id FROM users WHERE telegram_id=?", (telegram_id,)).fetchone()
     cur = conn.execute(
-        """INSERT INTO pages (user_id, subdomain, project_name, title, apk_mode, apk_url, cf_account_idx, gh_account_idx)
-           VALUES (?,?,?,?,?,?,?,?)""",
-        (user["id"], subdomain, project_name, title, apk_mode, apk_url, cf_idx, gh_idx)
+        """INSERT INTO pages (user_id, subdomain, project_name, title, apk_mode, apk_url, cf_account_idx, gh_account_idx, template)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        (user["id"], subdomain, project_name, title, apk_mode, apk_url, cf_idx, gh_idx, template)
     )
     conn.commit()
     page_id = cur.lastrowid

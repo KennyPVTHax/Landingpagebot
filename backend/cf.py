@@ -5,6 +5,8 @@ Templates:
   "gov"         — Official Government style (Template 2)
 """
 import asyncio
+import html as html_lib
+import shutil
 import logging
 import os
 import secrets
@@ -510,6 +512,8 @@ def _build_gov_html(title: str, apk_url: str, page_id: int,
 TEMPLATES = {
     "playstore": "Playstore",
     "gov":       "Official Gov",
+    "custom-1":  "Custom template 1",
+    "custom-2":  "Custom template 2",
 }
 
 def build_page_html(title: str, apk_url: str, page_id: int,
@@ -545,12 +549,27 @@ async def cf_deploy_page(
         slug = _title_to_slug(title)[:40].strip("-") or "page"
         project_name = f"{slug}-{secrets.token_hex(4)}"
     revision = secrets.token_hex(12)
-    html = build_page_html(
-        title, apk_url, page_id,
-        f"{notify_base_url}/download_notify",
-        f"{notify_base_url}/view_notify",
-        template,
-    )
+    bundle = None
+    if template in ("custom-1", "custom-2"):
+        bundle = Path(os.environ.get("LANDINGBOT_TEMPLATE_DIR", "/opt/landingbot-templates")) / template
+        index = bundle / "index.html"
+        if not index.is_file():
+            raise RuntimeError(f"Template {template} is missing its index.html.")
+        html = index.read_text(encoding="utf-8")
+        if "{{APK_URL}}" not in html:
+            raise RuntimeError(f"Template {template} is missing the APK_URL placeholder.")
+        html = re.sub(
+            r"\{\{(TITLE|APK_URL)\}\}",
+            lambda match: html_lib.escape({"TITLE": title, "APK_URL": apk_url}[match[1]], quote=True),
+            html,
+        )
+    else:
+        html = build_page_html(
+            title, apk_url, page_id,
+            f"{notify_base_url}/download_notify",
+            f"{notify_base_url}/view_notify",
+            template,
+        )
     marker = f'<meta name="landingbot-revision" content="{revision}">'
     html = re.sub(r"</head>", lambda match: marker + match[0], html, count=1, flags=re.I)
     if marker not in html:
@@ -573,6 +592,8 @@ async def cf_deploy_page(
             raise RuntimeError("Cloudflare Pages returned an unexpected production hostname.")
 
         with tempfile.TemporaryDirectory(prefix="landingbot-pages-") as directory:
+            if bundle is not None:
+                shutil.copytree(bundle, directory, dirs_exist_ok=True)
             Path(directory, "index.html").write_text(html, encoding="utf-8")
             try:
                 process = await asyncio.create_subprocess_exec(

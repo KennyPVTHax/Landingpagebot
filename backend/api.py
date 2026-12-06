@@ -238,6 +238,7 @@ async def api_pages(request: web.Request):
             "subdomain": p["subdomain"],
             "title": p["title"],
             "apk_mode": p["apk_mode"],
+            "template": p["template"],
             "apk_url": p["apk_url"],
             "enabled": bool(p["enabled"]),
             "created_at": p["created_at"],
@@ -276,6 +277,9 @@ async def api_pages_create(request: web.Request):
     custom_url = body.get("apk_url", "").strip()
     template = body.get("template", "playstore")  # 'playstore' | 'gov'
     apk_b64 = body.get("apk_file", "")          # base64-encoded APK bytes
+
+    if not isinstance(template, str) or template not in cf.TEMPLATES:
+        return web.json_response({"error": "Unknown template."}, status=400)
 
     if not title:
         return web.json_response({"error": "title required."}, status=400)
@@ -327,7 +331,7 @@ async def api_pages_create(request: web.Request):
         page_id = db.create_page(
             tg_id, subdomain=subdomain, project_name=project_name,
             title=title, apk_mode=apk_mode, apk_url=apk_url,
-            cf_idx=cf_idx, gh_idx=gh_idx
+            cf_idx=cf_idx, gh_idx=gh_idx, template=template
         )
 
         db.audit(tg_id, "create_page", f"id={page_id} subdomain={subdomain}")
@@ -409,6 +413,14 @@ async def api_pages_update_apk(request: web.Request):
         if not any(p["id"] == page_id for p in pages):
             return web.json_response({"error": "Not your page."}, status=403)
 
+    template = body.get("template") or page["template"]
+    if not isinstance(template, str) or template not in cf.TEMPLATES:
+        return web.json_response({"error": "Unknown template."}, status=400)
+    if (apk_mode == "custom" and not custom_url) or (apk_mode == "github" and not apk_b64):
+        return web.json_response({"error": "An APK or download URL is required."}, status=400)
+    if apk_mode not in ("custom", "github"):
+        return web.json_response({"error": "Unknown APK mode."}, status=400)
+
     gh_idx = page["gh_account_idx"]
     apk_url = ""
 
@@ -433,11 +445,13 @@ async def api_pages_update_apk(request: web.Request):
             page_id=page_id,
             notify_base_url=notify_base,
             project_name=page["project_name"],
+            template=template,
         )
 
         # Update DB
         conn = db.get_conn()
-        conn.execute("UPDATE pages SET apk_url=?, apk_mode=? WHERE id=?", (apk_url, apk_mode, page_id))
+        conn.execute("UPDATE pages SET apk_url=?, apk_mode=?, template=? WHERE id=?",
+                     (apk_url, apk_mode, template, page_id))
         conn.commit()
         conn.close()
 

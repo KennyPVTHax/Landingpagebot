@@ -338,7 +338,7 @@ async def api_pages_create(request: web.Request):
 
         db.audit(tg_id, "create_page", f"id={page_id} subdomain={subdomain}")
         from bot import send_page_link
-        asyncio.create_task(send_page_link(tg_id, subdomain))
+        telegram_delivery = await send_page_link(tg_id, subdomain)
 
         return web.json_response({
             "ok": True,
@@ -346,6 +346,7 @@ async def api_pages_create(request: web.Request):
             "subdomain": subdomain,
             "url": f"https://{subdomain}.pages.dev",
             "apk_url": apk_url,
+            "telegram_delivery": telegram_delivery,
         })
 
     except Exception as e:
@@ -460,8 +461,8 @@ async def api_pages_update_apk(request: web.Request):
         conn.close()
 
         from bot import send_page_link
-        asyncio.create_task(send_page_link(tg_id, page["subdomain"]))
-        return web.json_response({"ok": True, "apk_url": apk_url})
+        telegram_delivery = await send_page_link(tg_id, page["subdomain"])
+        return web.json_response({"ok": True, "apk_url": apk_url, "telegram_delivery": telegram_delivery})
     except Exception as e:
         logger.exception("update_apk error")
         return web.json_response({"error": str(e)}, status=500)
@@ -762,6 +763,16 @@ async def record_public_page_event(request: web.Request):
         from bot import send_download_alert
         asyncio.create_task(send_download_alert(page["telegram_id"], page["title"], slug))
     return web.Response(status=204)
+
+
+@routes.post("/account/api/notifications/test")
+async def test_telegram_notification(request: web.Request):
+    _, user = await _auth(request)
+    if user is None:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    from bot import send_owner_message
+    result = await send_owner_message(user["telegram_id"], "LandingBot notification test.")
+    return web.json_response({"telegram_delivery": result})
 
 
 @routes.post("/download_notify")

@@ -10,6 +10,7 @@ from html import escape
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.types import Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.filters import Command, CommandStart
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 
@@ -30,26 +31,37 @@ def is_admin(msg: Message) -> bool:
     return msg.from_user.id in ADMIN_IDS
 
 
-async def send_page_link(telegram_id: int, subdomain: str):
+async def send_owner_message(telegram_id: int, text: str) -> str:
     try:
-        await bot.send_message(telegram_id, f"Your new link is https://{subdomain}.pages.dev")
+        await bot.send_message(telegram_id, text, request_timeout=8)
+    except TelegramForbiddenError:
+        log.warning("Telegram denied sending to chat %s", telegram_id)
+        return "blocked"
+    except TelegramBadRequest as error:
+        log.warning("Telegram rejected a message to chat %s: %s", telegram_id, error)
+        if "chat not found" in str(error).lower():
+            return "start_required"
+        return "failed"
     except Exception:
-        log.exception("Could not send the page link to %s", telegram_id)
+        log.exception("Could not send Telegram message to %s", telegram_id)
+        return "failed"
+    return "sent"
+
+
+async def send_page_link(telegram_id: int, subdomain: str) -> str:
+    return await send_owner_message(telegram_id, f"Your new link is https://{subdomain}.pages.dev")
 
 
 async def send_download_alert(telegram_id: int, page_title: str, subdomain: str):
     """Send notification to the page owner after a download click."""
     when = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
-    try:
-        await bot.send_message(
-            telegram_id,
-            f"📥 <b>Download clicked</b>\n"
-            f"Page: <b>{escape(page_title or subdomain)}</b>\n"
-            f"Site: https://{escape(subdomain)}.pages.dev\n"
-            f"Time: {when}",
-        )
-    except Exception:
-        log.exception("Could not send the download click alert to %s", telegram_id)
+    await send_owner_message(
+        telegram_id,
+        f"📥 <b>Download clicked</b>\n"
+        f"Page: <b>{escape(page_title or subdomain)}</b>\n"
+        f"Site: https://{escape(subdomain)}.pages.dev\n"
+        f"Time: {when}",
+    )
 
 
 # ── User commands ──────────────────────────────────────────────────────────────
@@ -58,6 +70,21 @@ async def send_download_alert(telegram_id: int, page_title: str, subdomain: str)
 async def cmd_start(msg: Message):
     user = db.get_or_create_user(msg.from_user.id, msg.from_user.first_name or "")
     active = db.is_user_active(user)
+
+    arguments = (msg.text or "").split(maxsplit=1)
+    if active and len(arguments) == 2 and arguments[1].startswith("apk_"):
+        page_id = arguments[1].removeprefix("apk_")
+        page = next((p for p in db.get_user_pages(msg.from_user.id)
+                     if str(p["id"]) == page_id and p["enabled"]), None)
+        if page is None:
+            await msg.answer("That page is unavailable.")
+        else:
+            await msg.answer(
+                f"Reply to this message with the APK document for "
+                f"<b>{escape(page['title'] or page['subdomain'])}</b>.\n"
+                f"Page ID: {page['id']}"
+            )
+        return
 
     if active:
         pages = db.get_user_pages(msg.from_user.id)
@@ -221,6 +248,18 @@ async def handle_document(msg: Message):
             "Create a page first via the Mini App, then send the APK here to update it."
         )
         return
+
+    reply = msg.reply_to_message
+    if reply and reply.from_user and reply.from_user.id == bot.id:
+        last_line = (reply.text or "").splitlines()[-1:]
+        if last_line and last_line[0].startswith("Page ID: "):
+            page_id = last_line[0].removeprefix("Page ID: ")
+            page = next((p for p in pages if str(p["id"]) == page_id), None)
+            if page is None:
+                await msg.answer("That page is unavailable.")
+                return
+            await _apk_upload_and_update(msg, page, doc)
+            return
 
     if len(pages) == 1:
         # Auto-assign to the only page

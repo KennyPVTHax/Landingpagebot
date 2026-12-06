@@ -47,10 +47,11 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 <label class="field">Selected template
 <select id="pageTemplate"><option value="playstore">Playstore</option><option value="gov">Official Gov</option><option value="custom-1">Custom template 1</option><option value="custom-2">Custom template 2</option></select></label>
 <label class="field">APK mode
-<select id="apkMode"><option value="github">Upload APK → GitHub Releases</option><option value="custom">Custom URL</option></select></label>
+<select id="apkMode"><option value="github">Upload APK → GitHub Releases</option><option value="custom">Custom URL</option><option value="chat">Upload via bot chat</option></select></label>
 <div id="apkUploadRow"><label class="field">APK file<input type="file" id="apkFile" accept=".apk"></label></div>
 <div id="apkUrlRow" hidden><label class="field">APK download URL<input id="apkUrl" placeholder="https://..."></label></div>
 <button class="full" id="createPageBtn" disabled>Create page</button>
+<button type="button" id="testTelegram">Test Telegram notification</button><p id="telegramTestStatus" role="status"></p>
 <p class="status" id="createPageStatus">Verify your account to create pages.</p>
 </div>
 <div id="pagesList"></div>
@@ -108,7 +109,7 @@ document.querySelectorAll("[data-go]").forEach(b=>b.addEventListener("click",()=
 let onboardingGeneration=0,queueOffset=0;
 function lock(){onboardingGeneration++;queueOffset=0;for(const id of ["apkRequest","linkRequest","onboardRefresh","queueRefresh","queuePrev","queueNext","redeemBtn","redeemInput","createPageBtn"])byId(id).disabled=true;byId("createPageStatus").textContent="Verify your account to create pages.";byId("apkReview").textContent=byId("linkReview").textContent="—";byId("queueRows").replaceChildren();byId("onboardStatus").textContent="Account verification required.";byId("queueStatus").textContent="";verified=false;setRole("");for(const id of ["notify","tz","savePrefs","opsRefresh","inventoryRefresh","inventoryPrev","inventoryNext","reviewRefresh"])byId(id).disabled=true;for(const id of ["accountState","accountExpiry","totalAccounts","activeAccounts","suspendedAccounts","auditEntries","accessState"])byId(id).textContent="—";byId("accessValidity").textContent="Not verified";byId("notify").checked=false;byId("tz").value="Asia/Kolkata";byId("prefstatus").textContent="Account verification required.";byId("opsResults").replaceChildren();byId("opsStatus").textContent="Owner verification required.";inventoryGeneration++;inventoryOffset=0;byId("inventoryUsers").replaceChildren();byId("inventoryKeys").replaceChildren();byId("inventoryStatus").textContent="Owner verification required.";byId("reviewResults").replaceChildren();byId("reviewStatus").textContent="Owner verification required."; }
 async function post(route,body={},timeoutMs=90000){const ctrl=new AbortController();const tid=setTimeout(()=>ctrl.abort(),timeoutMs);let response;try{response=await fetch("/account/api/"+route,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({init_data:init,...body}),cache:"no-store",credentials:"same-origin",signal:ctrl.signal});}catch(fe){clearTimeout(tid);if(fe.name==="AbortError"){const e=Error("Request timed out. Backend is still processing — please wait and refresh.");e.status=0;throw e;}const e=Error("Network error. Check your connection.");e.status=0;throw e;}clearTimeout(tid);if(!response.ok){let msg="Account service unavailable. Please refresh.";try{const j=await response.json();if(j?.error)msg=j.error;}catch{}if(response.status===401)msg="Close and reopen BranchWeb from Telegram.";const e=Error(msg);e.status=response.status;throw e;}return response.json();}
-async function load(){lock();byId("refreshAccount").disabled=true;byId("connection").textContent="Verifying Telegram identity…";try{if(!init){byId("connection").textContent="Open BranchWeb through the Telegram bot to verify your account.";return;}const r=await post("account");if(!["owner","user"].includes(r.role)||!r.account||!r.preferences)throw Error("Invalid account response.");const a=r.account,p=r.preferences;const state=a.suspended?"Suspended":a.active?"Active":a.registered?"Expired":"Not registered";const expiry=a.expires_at?new Date(a.expires_at*1000).toLocaleDateString("en-GB",{timeZone:p.timezone}):"—";byId("accountState").textContent=state;byId("accountExpiry").textContent=expiry;byId("accessState").textContent=state;byId("accessValidity").textContent=expiry==="—"?"No expiry available":"Valid until "+expiry;if(r.role==="owner"&&r.overall_accounts){const t=r.overall_accounts;for(const [id,key] of [["totalAccounts","accounts"],["activeAccounts","active_accounts"],["suspendedAccounts","suspended_accounts"],["auditEntries","audit_entries"]])byId(id).textContent=t[key]??"—";}byId("notify").checked=p.own_activity_notifications;byId("tz").value=p.timezone;setRole(r.role);byId("opsRefresh").disabled=byId("inventoryRefresh").disabled=byId("reviewRefresh").disabled=r.role!=="owner";verified=true;byId("onboardRefresh").disabled=false;byId("redeemBtn").disabled=false;byId("redeemInput").disabled=false;byId("queueRefresh").disabled=r.role!=="owner";for(const id of ["notify","tz","savePrefs"])byId(id).disabled=false;byId("prefstatus").textContent="Preferences loaded. Notification delivery is not connected.";byId("createPageBtn").disabled=false;byId("createPageStatus").textContent="Create a new page below.";byId("connection").textContent="Telegram identity verified · Account data connected.";onboarding();if(r.role==="owner")loadConfigStatus();}catch(e){lock();byId("connection").textContent=e.message;}finally{byId("refreshAccount").disabled=false;}}
+async function load(){lock();byId("refreshAccount").disabled=true;byId("connection").textContent="Verifying Telegram identity…";try{if(!init){byId("connection").textContent="Open BranchWeb through the Telegram bot to verify your account.";return;}const r=await post("account");if(!["owner","user"].includes(r.role)||!r.account||!r.preferences)throw Error("Invalid account response.");const a=r.account,p=r.preferences;const state=a.suspended?"Suspended":a.active?"Active":a.registered?"Expired":"Not registered";const expiry=a.expires_at?new Date(a.expires_at*1000).toLocaleDateString("en-GB",{timeZone:p.timezone}):"—";byId("accountState").textContent=state;byId("accountExpiry").textContent=expiry;byId("accessState").textContent=state;byId("accessValidity").textContent=expiry==="—"?"No expiry available":"Valid until "+expiry;if(r.role==="owner"&&r.overall_accounts){const t=r.overall_accounts;for(const [id,key] of [["totalAccounts","accounts"],["activeAccounts","active_accounts"],["suspendedAccounts","suspended_accounts"],["auditEntries","audit_entries"]])byId(id).textContent=t[key]??"—";}byId("notify").checked=p.own_activity_notifications;byId("tz").value=p.timezone;setRole(r.role);byId("opsRefresh").disabled=byId("inventoryRefresh").disabled=byId("reviewRefresh").disabled=r.role!=="owner";verified=true;byId("onboardRefresh").disabled=false;byId("redeemBtn").disabled=false;byId("redeemInput").disabled=false;byId("queueRefresh").disabled=r.role!=="owner";for(const id of ["notify","tz","savePrefs"])byId(id).disabled=false;byId("prefstatus").textContent="Preferences loaded.";byId("createPageBtn").disabled=false;byId("createPageStatus").textContent="Create a new page below.";byId("connection").textContent="Telegram identity verified · Account data connected.";onboarding();if(r.role==="owner")loadConfigStatus();}catch(e){lock();byId("connection").textContent=e.message;}finally{byId("refreshAccount").disabled=false;}}
 byId("refreshAccount").onclick=load;
 byId("savePrefs").onclick=async()=>{if(!verified)return;byId("savePrefs").disabled=true;byId("refreshAccount").disabled=true;try{await post("preferences",{own_activity_notifications:byId("notify").checked,timezone:byId("tz").value});byId("prefstatus").textContent="Preferences saved to the server. Notification delivery is not connected.";}catch(e){if(e.status===401){lock();byId("connection").textContent=e.message;}byId("prefstatus").textContent=e.message;}finally{byId("savePrefs").disabled=!verified;byId("refreshAccount").disabled=false;}};
 byId("opsRefresh").onclick=async()=>{if(!verified||byId("roleBadge").textContent!=="Owner")return;byId("opsRefresh").disabled=true;byId("opsResults").replaceChildren();try{const r=await post("operations");byId("opsStatus").textContent="Database readable · live account administration statistics";const values={"Available keys":r.available_keys,...r.audit_counts};for(const [label,value] of Object.entries(values)){const row=document.createElement("div"),name=document.createElement("span"),count=document.createElement("b");row.className="row";name.textContent=label.replaceAll("_"," ");count.textContent=value;row.append(name,count);byId("opsResults").append(row)}}catch(e){if(e.status===401)lock();byId("opsStatus").textContent=e.message}finally{byId("opsRefresh").disabled=!verified||byId("roleBadge").textContent!=="Owner"}};
@@ -134,7 +135,7 @@ document.querySelectorAll(".tpl-opt").forEach(btn=>{
 });
 byId("apkMode").onchange=()=>{
   const isCustom=byId("apkMode").value==="custom";
-  byId("apkUploadRow").hidden=isCustom;
+  byId("apkUploadRow").hidden=byId("apkMode").value!=="github";
   byId("apkUrlRow").hidden=!isCustom;
 };
 function readApkBase64(file){
@@ -157,6 +158,21 @@ function readApkBase64(file){
     catch(error){finish(reject,error);}
   });
 }
+function notificationMessage(delivery){
+  if(delivery==="sent")return "Test message sent. Check bot chat.";
+  if(delivery==="blocked"||delivery==="start_required")return "Open @UltimateBranchBot, unblock it if needed, and tap Start.";
+  return "Telegram could not deliver the message. Check the LandingBot service log.";
+}
+byId("testTelegram").onclick=async()=>{
+  const button=byId("testTelegram");
+  button.disabled=true;
+  try{
+    const result=await post("notifications/test");
+    byId("telegramTestStatus").textContent=notificationMessage(result.telegram_delivery);
+  }catch(error){
+    byId("telegramTestStatus").textContent=error.message;
+  }finally{button.disabled=false;}
+};
 byId("createPageBtn").onclick=async()=>{
   if(!verified)return;
   const title=byId("pageTitle").value.trim();
@@ -165,10 +181,10 @@ byId("createPageBtn").onclick=async()=>{
   byId("createPageBtn").disabled=true;
   byId("createPageStatus").textContent="⏳ Building your website… (this may take 20–40 seconds)";
   try{
-    const body={title,apk_mode:mode,template:byId("pageTemplate").value};
+    const body={title,apk_mode:mode==="chat"?"github":mode,template:byId("pageTemplate").value};
     if(mode==="custom"){
       body.apk_url=byId("apkUrl").value.trim();
-    } else {
+    } else if(mode==="github"){
       const file=byId("apkFile").files[0];
       if(file){
         byId("createPageStatus").textContent="Reading file…";
@@ -179,6 +195,17 @@ byId("createPageBtn").onclick=async()=>{
     byId("createPageStatus").textContent="Uploading & deploying…";
     const r=await post("pages/create",body);
     byId("createPageStatus").innerHTML='🎉 Your website is ready! <a href="'+r.url+'" style="color:var(--accent);text-decoration:underline" target="_blank">'+r.url+'</a>';
+    if(mode==="chat"){
+      const chat=document.createElement("a");
+      chat.href="https://t.me/UltimateBranchBot?start=apk_"+encodeURIComponent(r.page_id);
+      chat.target="_blank";
+      chat.rel="noopener";
+      chat.textContent="Open bot chat to send the APK";
+      byId("createPageStatus").append(" · ",chat);
+    }
+    if(r.telegram_delivery!=="sent"){
+      byId("createPageStatus").append(" · "+notificationMessage(r.telegram_delivery));
+    }
     byId("pageTitle").value="";
     byId("apkFile").value="";
     byId("apkUrl").value="";
@@ -242,7 +269,7 @@ async function loadPages(){
           }
           statusEl.textContent="Uploading & deploying…";
           const r=await post("pages/update-apk",body);
-          statusEl.textContent="✓ APK updated! "+r.apk_url;
+          statusEl.textContent="✓ APK updated! "+r.apk_url+(r.telegram_delivery==="sent"?"":" · "+notificationMessage(r.telegram_delivery));
           setTimeout(()=>{box.querySelector(`[data-upd-form="${p.id}"]`).hidden=true;box.querySelector(`[data-upd="${p.id}"]`).textContent="📦 Update APK";},3000);
         }catch(e){
           if(e.status===401)lock();

@@ -390,87 +390,9 @@ def create_app(config: Settings | None = None):
         return result
 
     @app.post('/internal/apk/upload', dependencies=protected)
-    async def upload(telegram_id: int = Form(...), slot_id: int = Form(...),
-                     document: UploadFile = File(...), s: Session = Depends(db)):
-        """Auto-attach after structural and Android signature verification.
-
-        No manual APK inspection/scanning is performed. Uploaded files aren't
-        served at all if verification fails. Only approved slot owners can submit.
-        """
-        if not document.filename or not document.filename.lower().endswith('.apk'):
-            raise HTTPException(400, 'Only APK files accepted')
-        # Reject unauthorized users before fetching/checking large files.
-        with s.begin():
-            active(s, telegram_id)
-        max_bytes = config.max_upload_mb * 1024 * 1024
-        tmp = root / ('.partial-' + uuid.uuid4().hex)
-        used = 0
-        final_path = None
-        committed = False
-        try:
-            with tmp.open('xb') as sink:
-                if os.name == 'posix':
-                    tmp.chmod(0o600)
-                while True:
-                    chunk = await document.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    used += len(chunk)
-                    if used > max_bytes:
-                        raise HTTPException(413, 'APK exceeds server upload limit')
-                    sink.write(chunk)
-            # No manual review; signing/structural checks remain automatic.
-            try:
-                metadata = verified_metadata(tmp, config.apksigner_path, config.aapt_path)
-            except InvalidApk as exc:
-                raise HTTPException(422, str(exc)) from exc
-            checksum = digest_file(tmp)
-            with s.begin():
-                u = active(s, telegram_id)
-                slot = slot_owned(s, u, slot_id)
-                if not slot.enabled or slot.template_id not in available_templates(template_root):
-                    raise HTTPException(409, 'Slot disabled or template unavailable')
-                count = s.scalar(select(func.count(Release.id)).where(
-                    Release.owner_id == u.id, Release.state == 'approved'))
-                storage = s.scalar(select(func.coalesce(func.sum(Release.size_bytes), 0)).where(
-                    Release.owner_id == u.id, Release.state == 'approved'))
-                if count >= u.apk_quota or storage + used > u.storage_quota_mb * 1024 * 1024:
-                    raise HTTPException(403, 'APK count/storage quota reached')
-                saved = uuid.uuid4().hex + '.apk'
-                final_path = root / saved
-                os.replace(tmp, final_path)
-                release = Release(owner_id=u.id, slot_id=slot.id,
-                                  original_filename=Path(document.filename).name[:180],
-                                  storage_filename=saved, size_bytes=used,
-                                  sha256=checksum, state='approved',
-                                  package_name=metadata['package_name'],
-                                  version_name=metadata['version_name'],
-                                  signer_sha256=metadata['signer_sha256'], created_at=now())
-                s.add(release)
-                s.flush()
-                slot.approved_release_id = release.id
-                slot.title = metadata['package_name']
-                # Newly uploaded APK generates a new review token, making the
-                # old link obsolete and protecting against stale downloads.
-                secret = token()
-                slot.review_token_hash = keyed_hash(secret, config.key_pepper)
-                link = f'/p/{slot.slug}?t={secret}'
-                domain = s.get(Defaults, 1).public_base_url or config.public_base_url.rstrip('/')
-                audit(s, telegram_id, 'auto_publish', f'release={release.id}, slot={slot.id}')
-                result = {'id': release.id, 'state': 'approved', 'sha256': checksum,
-                          'package_name': release.package_name, 'signer_sha256': release.signer_sha256,
-                          'size_bytes': used, 'slot_id': slot.id, 'path': link,
-                          'url': domain + link if domain else None,
-                          'domain_configured': bool(domain)}
-            committed = True
-            return result
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            if final_path is not None and not committed:
-                final_path.unlink(missing_ok=True)
-            raise
-        finally:
-            await document.close()
+    async def upload():
+        # Do not automatically approve or serve unreviewed releases.
+        raise HTTPException(503, 'Release submission disabled: independent release authorization required')
 
     @app.post('/internal/apk/list', dependencies=protected)
     def list_apks(p: Identity, s: Session = Depends(db)):
@@ -525,22 +447,14 @@ def create_app(config: Settings | None = None):
             rel = None
         if slot.template_id not in available_templates(template_root):
             raise HTTPException(404, 'Template unavailable')
-        download = f'/p/{slug}/download?t={t}' if rel else None
+        download = None  # No download links until independent release clearance is enforced.
         html = render(template_root, slot.template_id, slot.title, rel, download)
         return HTMLResponse(html, headers=security_headers)
 
     @app.get('/p/{slug}/download')
-    def download(slug: str, t: str = '', s: Session = Depends(db)):
-        slot = resolve_review(s, slug, t)
-        rel = s.get(Release, slot.approved_release_id) if slot.approved_release_id else None
-        if not rel or rel.state != 'approved':
-            raise HTTPException(404, 'No approved APK available')
-        path = root / rel.storage_filename
-        if not path.is_file():
-            raise HTTPException(404, 'File unavailable')
-        return FileResponse(path, filename=rel.original_filename,
-                            media_type='application/vnd.android.package-archive',
-                            headers={**security_headers, 'Content-Disposition': 'attachment; filename="release.apk"'})
+    def download(slug: str):
+        # Legacy approvals do not establish malware or publisher clearance.
+        raise HTTPException(503, 'Release downloads disabled: independent release authorization required')
 
     return app
 

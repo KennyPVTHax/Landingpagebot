@@ -61,6 +61,9 @@ class Request(BaseModel):
     model_config=ConfigDict(extra="forbid")
     init_data:str=Field(min_length=1,max_length=16384)
 
+class InventoryRequest(Request):
+    offset:int=Field(default=0,ge=0,le=1000000,strict=True)
+
 class PreferenceRequest(Request):
     own_activity_notifications:bool=Field(strict=True)
     timezone:Literal["Asia/Kolkata","UTC"]
@@ -129,6 +132,25 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
             return {"database":"readable","available_keys":available,"audit_counts":counts}
         except (OSError,sqlite3.Error):
             raise HTTPException(503,"Operations data unavailable") from None
+
+    @app.post("/api/security/inventory")
+    def security_inventory(data:InventoryRequest):
+        if actor(data) not in owners:
+            raise HTTPException(403,"Owner access required")
+        try:
+            with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                # Metadata only. Never return names, key hashes, raw credentials,
+                # Telegram init data, release URLs or audit descriptions.
+                users=db.execute("SELECT telegram_id,active_until,suspended FROM users ORDER BY telegram_id LIMIT 26 OFFSET ?",(data.offset,)).fetchall()
+                keys=db.execute("SELECT id,duration_days,remaining,expires_at FROM access_keys ORDER BY id DESC LIMIT 26 OFFSET ?",(data.offset,)).fetchall()
+                now=int(time.time())
+                return {"accounts":[{"telegram_id":u[0],"expires_at":u[1],"status":"suspended" if u[2] else "active" if u[1]>now else "expired"} for u in users[:25]],
+                        "keys":[{"id":k[0],"duration_days":k[1],"remaining":k[2],"expires_at":k[3],"status":"expired" if k[3]<=now else "unavailable" if k[2]<=0 else "available"} for k in keys[:25]],
+                        "has_more":len(users)>25 or len(keys)>25}
+        except (OSError,sqlite3.Error):
+            raise HTTPException(503,"Security inventory unavailable") from None
 
     @app.post("/api/preferences")
     def update_preferences(data:PreferenceRequest):

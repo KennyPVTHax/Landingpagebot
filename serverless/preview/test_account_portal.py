@@ -17,7 +17,7 @@ class AccountPortalTests(unittest.TestCase):
         self.public=self.key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
         self.bot=123456
         with sqlite3.connect(self.db) as db:
-            db.executescript("CREATE TABLE users(telegram_id INTEGER PRIMARY KEY,active_until INTEGER,suspended INTEGER);CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT);CREATE TABLE access_keys(id INTEGER PRIMARY KEY,remaining INTEGER,expires_at INTEGER);")
+            db.executescript("CREATE TABLE users(telegram_id INTEGER PRIMARY KEY,active_until INTEGER,suspended INTEGER);CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT);CREATE TABLE access_keys(id INTEGER PRIMARY KEY,remaining INTEGER,expires_at INTEGER,duration_days INTEGER DEFAULT 30,key_hash TEXT);")
             db.execute("INSERT INTO users VALUES(200,?,0)",(int(time.time())+10000,))
         self.client=TestClient(make_app(self.bot,{100},self.db,self.prefs,public_key=self.public))
         self.addCleanup(self.client.close)
@@ -64,7 +64,7 @@ class AccountPortalTests(unittest.TestCase):
         self.assertEqual(self.post("/api/operations",200).status_code,403)
         with sqlite3.connect(self.db) as db:
             db.execute("INSERT INTO audit VALUES(1,'issue')")
-            db.execute("INSERT INTO access_keys VALUES(1,2,?)",(int(time.time())+1000,))
+            db.execute("INSERT INTO access_keys(id,remaining,expires_at) VALUES(1,2,?)",(int(time.time())+1000,))
         r=self.post("/api/operations",100)
         self.assertEqual(r.status_code,200)
         self.assertEqual(r.json()["audit_counts"]["issue"],1)
@@ -77,3 +77,30 @@ class AccountPortalTests(unittest.TestCase):
         self.assertEqual(r.json(),{"detail":"Invalid request"})
     def test_no_store(self):
         self.assertEqual(self.post("/api/account").headers["cache-control"],"no-store")
+
+    def test_inventory_owner_only(self):
+        self.assertEqual(self.post("/api/security/inventory").status_code,403)
+        self.assertEqual(self.client.post("/api/security/inventory",json={"init_data":"invalid"}).status_code,401)
+    def test_inventory_masks_secrets(self):
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO access_keys(id,remaining,expires_at,key_hash) VALUES(1,1,?,?)",(int(time.time())+1000,"never-return-this"))
+        r=self.post("/api/security/inventory",100)
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json()["accounts"][0]["telegram_id"],200)
+        self.assertEqual(r.json()["keys"][0]["status"],"available")
+        self.assertNotIn("key_hash",r.text)
+        self.assertNotIn("never-return-this",r.text)
+    def test_inventory_pagination(self):
+        with sqlite3.connect(self.db) as db:
+            db.executemany("INSERT INTO users VALUES(?,?,0)",[(i,0) for i in range(201,231)])
+        a=self.post("/api/security/inventory",100,offset=0).json()
+        b=self.post("/api/security/inventory",100,offset=25).json()
+        self.assertEqual(len(a["accounts"]),25)
+        self.assertTrue(a["has_more"])
+        self.assertEqual(len(b["accounts"]),6)
+        self.assertFalse(b["has_more"])
+        self.assertEqual(self.post("/api/security/inventory",100,offset=-1).status_code,422)
+    def test_inventory_read_only(self):
+        before=self.db.read_bytes()
+        self.assertEqual(self.post("/api/security/inventory",100).status_code,200)
+        self.assertEqual(before,self.db.read_bytes())

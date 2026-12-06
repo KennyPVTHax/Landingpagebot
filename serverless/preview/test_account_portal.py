@@ -138,3 +138,33 @@ class AccountPortalTests(unittest.TestCase):
         self.assertEqual(r.status_code,200)
         self.assertNotIn("com.example.private",r.text)
         self.assertEqual(before,self.db.read_bytes())
+
+    def test_onboarding_scopes_and_decision(self):
+        for scope in ("apk","link"):
+            r=self.post("/api/onboarding/request",200,scope=scope)
+            self.assertEqual(r.status_code,200)
+            self.assertFalse(r.json()["release_authorization"])
+        self.assertEqual(self.post("/api/onboarding/request",200,scope="apk").status_code,409)
+        self.assertEqual(self.post("/api/onboarding/queue",200).status_code,403)
+        self.assertEqual(self.post("/api/onboarding/decision",200,scope="apk",telegram_id=200,decision="approved").status_code,403)
+        self.assertEqual(self.post("/api/onboarding/decision",100,scope="apk",telegram_id=200,decision="approved").status_code,200)
+        r=self.post("/api/onboarding/status",200).json()
+        self.assertEqual([x["status"] for x in r["requests"]],["approved","pending"])
+        self.assertFalse(r["release_authorization"])
+    def test_onboarding_expiration_and_revocation(self):
+        self.post("/api/onboarding/request",200,scope="apk")
+        self.post("/api/onboarding/decision",100,scope="apk",telegram_id=200,decision="approved")
+        self.assertEqual(self.post("/api/onboarding/decision",100,scope="apk",telegram_id=200,decision="revoked").status_code,200)
+        self.assertEqual(self.post("/api/onboarding/request",200,scope="apk").status_code,409)
+        self.post("/api/onboarding/request",200,scope="link")
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE users SET active_until=0 WHERE telegram_id=200")
+        self.assertEqual(self.post("/api/onboarding/decision",100,scope="link",telegram_id=200,decision="approved").status_code,409)
+        self.assertEqual(self.post("/api/onboarding/status",200).json()["requests"][1]["status"],"expired")
+    def test_onboarding_persists_and_isolated(self):
+        self.post("/api/onboarding/request",200,scope="apk")
+        with TestClient(make_app(self.bot,{100},self.db,self.prefs,public_key=self.public)) as c:
+            r=c.post("/api/onboarding/status",json={"init_data":self.sign(200)})
+            self.assertEqual(r.json()["requests"][0]["status"],"pending")
+            self.assertEqual(c.post("/api/onboarding/status",json={"init_data":self.sign(201)}).json()["requests"],[])
+        self.assertEqual(self.post("/api/onboarding/request",201,scope="apk").status_code,403)

@@ -64,6 +64,13 @@ class Request(BaseModel):
 class InventoryRequest(Request):
     offset:int=Field(default=0,ge=0,le=1000000,strict=True)
 
+class OnboardingRequest(Request):
+    scope:Literal["apk","link"]
+
+class OnboardingDecision(OnboardingRequest):
+    telegram_id:int=Field(gt=0,lt=2**52,strict=True)
+    decision:Literal["approved","rejected","revoked"]
+
 class PreferenceRequest(Request):
     own_activity_notifications:bool=Field(strict=True)
     timezone:Literal["Asia/Kolkata","UTC"]
@@ -72,6 +79,26 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
     if not owners or not 0<bot_id<2**52:
         raise ValueError("Bot ID and owner allowlist required")
     store=Preferences(preferences)
+    # Isolated onboarding review records; no release capability is granted here.
+    with closing(sqlite3.connect(preferences,timeout=5)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS publisher_onboarding (
+            actor_id INTEGER NOT NULL,
+            scope TEXT NOT NULL CHECK(scope IN ('apk','link')),
+            status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','revoked')),
+            requested_at INTEGER NOT NULL,
+            reviewed_at INTEGER,
+            reviewed_by INTEGER,
+            expires_at INTEGER NOT NULL,
+            PRIMARY KEY(actor_id,scope)
+        )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS onboarding_events (
+            id INTEGER PRIMARY KEY,
+            actor_id INTEGER NOT NULL,
+            scope TEXT NOT NULL,
+            action TEXT NOT NULL,
+            reviewer INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        )""")
     app=FastAPI(docs_url=None,redoc_url=None,openapi_url=None)
     @app.middleware("http")
     async def headers(request,call_next):
@@ -191,6 +218,93 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
                         "has_more":len(users)>25 or len(keys)>25}
         except (OSError,sqlite3.Error):
             raise HTTPException(503,"Security inventory unavailable") from None
+
+    def onboarding_state(row, current):
+        status=row[2]
+        if status in ("pending","approved") and (
+            not current["active"] or row[6]<=int(time.time())
+        ):
+            status="expired"
+        return {"telegram_id":row[0],"scope":row[1],"status":status,
+                "requested_at":row[3],"reviewed_at":row[4],
+                "expires_at":row[6]}
+
+    @app.post("/api/onboarding/status")
+    def onboarding_status(data:Request):
+        uid=actor(data)
+        try:
+            current=account(database,uid)
+            with closing(sqlite3.connect(preferences,timeout=5)) as db:
+                rows=db.execute("SELECT actor_id,scope,status,requested_at,reviewed_at,reviewed_by,expires_at FROM publisher_onboarding WHERE actor_id=? ORDER BY scope",(uid,)).fetchall()
+            return {"requests":[onboarding_state(row,current) for row in rows],
+                    "can_request":current["active"],"release_authorization":False}
+        except sqlite3.Error:
+            raise HTTPException(503,"Onboarding records unavailable") from None
+
+    @app.post("/api/onboarding/request")
+    def onboarding_request(data:OnboardingRequest):
+        uid=actor(data)
+        try:
+            current=account(database,uid)
+            if not current["active"]:
+                raise HTTPException(403,"An active account is required")
+            now=int(time.time())
+            with closing(sqlite3.connect(preferences,timeout=5)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                old=db.execute("SELECT status,expires_at FROM publisher_onboarding WHERE actor_id=? AND scope=?",(uid,data.scope)).fetchone()
+                if old and (old[0] in ("rejected","revoked") or old[1]>now):
+                    raise HTTPException(409,"An existing review record prevents a duplicate request")
+                db.execute("""INSERT INTO publisher_onboarding
+                    (actor_id,scope,status,requested_at,expires_at)
+                    VALUES (?,?,'pending',?,?)
+                    ON CONFLICT(actor_id,scope) DO UPDATE SET status='pending',
+                    requested_at=excluded.requested_at,expires_at=excluded.expires_at,
+                    reviewed_at=NULL,reviewed_by=NULL""",(uid,data.scope,now,current["expires_at"]))
+                db.execute("INSERT INTO onboarding_events(actor_id,scope,action,reviewer,created_at) VALUES (?,?,'requested',?,?)",(uid,data.scope,uid,now))
+            return {"status":"pending","release_authorization":False}
+        except sqlite3.Error:
+            raise HTTPException(503,"Onboarding records unavailable") from None
+
+    @app.post("/api/onboarding/queue")
+    def onboarding_queue(data:InventoryRequest):
+        if actor(data) not in owners:
+            raise HTTPException(403,"Owner access required")
+        try:
+            with closing(sqlite3.connect(preferences,timeout=5)) as db:
+                rows=db.execute("""SELECT actor_id,scope,status,requested_at,reviewed_at,reviewed_by,expires_at
+                    FROM publisher_onboarding ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END,
+                    requested_at DESC,actor_id,scope LIMIT 26 OFFSET ?""",(data.offset,)).fetchall()
+            return {"requests":[onboarding_state(row,account(database,row[0])) for row in rows[:25]],
+                    "has_more":len(rows)>25,"release_authorization":False}
+        except sqlite3.Error:
+            raise HTTPException(503,"Onboarding records unavailable") from None
+
+    @app.post("/api/onboarding/decision")
+    def onboarding_decision(data:OnboardingDecision):
+        owner=actor(data)
+        if owner not in owners or owner==data.telegram_id:
+            raise HTTPException(403,"Independent owner review required")
+        try:
+            now=int(time.time())
+            current=account(database,data.telegram_id)
+            with closing(sqlite3.connect(preferences,timeout=5)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                row=db.execute("SELECT status,expires_at FROM publisher_onboarding WHERE actor_id=? AND scope=?",(data.telegram_id,data.scope)).fetchone()
+                if not row:
+                    raise HTTPException(404,"Request not found")
+                allowed=(row[0]=="pending" and data.decision in ("approved","rejected")) or (row[0]=="approved" and data.decision=="revoked")
+                if not allowed:
+                    raise HTTPException(409,"Invalid review transition")
+                if data.decision=="approved" and (not current["active"] or row[1]<=now):
+                    raise HTTPException(409,"Account or request expired")
+                expiry=min(row[1],current["expires_at"] or 0) if data.decision=="approved" else row[1]
+                db.execute("UPDATE publisher_onboarding SET status=?,reviewed_at=?,reviewed_by=?,expires_at=? WHERE actor_id=? AND scope=?",
+                           (data.decision,now,owner,expiry,data.telegram_id,data.scope))
+                db.execute("INSERT INTO onboarding_events(actor_id,scope,action,reviewer,created_at) VALUES (?,?,?,?,?)",
+                           (data.telegram_id,data.scope,data.decision,owner,now))
+            return {"status":data.decision,"release_authorization":False}
+        except sqlite3.Error:
+            raise HTTPException(503,"Onboarding records unavailable") from None
 
     @app.post("/api/preferences")
     def update_preferences(data:PreferenceRequest):

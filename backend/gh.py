@@ -3,7 +3,6 @@ gh.py — GitHub Releases APK upload helpers
 """
 import httpx
 import json
-import os
 from config import GH_ACCOUNTS as _GH_ACCOUNTS_ENV
 
 
@@ -34,9 +33,14 @@ def _headers(token: str) -> dict:
 async def gh_create_release(gh_idx: int, tag: str, name: str) -> dict:
     """Create a GitHub release. Returns release dict with id and upload_url."""
     gh = _get_gh(gh_idx)
+    repo_url = f"https://api.github.com/repos/{gh['owner']}/{gh['repo']}"
     async with httpx.AsyncClient(timeout=30) as client:
+        public_repo = await client.get(repo_url, headers={"Accept": "application/vnd.github+json"})
+        if public_repo.status_code == 404:
+            raise RuntimeError("The GitHub release repository is unavailable to signed-out visitors.")
+        public_repo.raise_for_status()
         r = await client.post(
-            f"https://api.github.com/repos/{gh['owner']}/{gh['repo']}/releases",
+            f"{repo_url}/releases",
             headers=_headers(gh["token"]),
             json={
                 "tag_name": tag,
@@ -54,7 +58,7 @@ async def gh_upload_apk(gh_idx: int, release_id: int, apk_bytes: bytes, filename
     gh = _get_gh(gh_idx)
     upload_url = (
         f"https://uploads.github.com/repos/{gh['owner']}/{gh['repo']}"
-        f"/releases/{release_id}/assets?name={filename}"
+        f"/releases/{release_id}/assets"
     )
     async with httpx.AsyncClient(timeout=120) as client:
         r = await client.post(
@@ -63,10 +67,22 @@ async def gh_upload_apk(gh_idx: int, release_id: int, apk_bytes: bytes, filename
                 "Authorization": f"token {gh['token']}",
                 "Content-Type": "application/vnd.android.package-archive",
             },
+            params={"name": filename},
             content=apk_bytes,
         )
         r.raise_for_status()
-        return r.json()["browser_download_url"]
+        asset_url = r.json()["browser_download_url"]
+
+        # Use an anonymous, bounded probe so a private or missing asset never
+        # replaces a working link on a public landing page.
+        async with client.stream(
+            "GET", asset_url, headers={"Range": "bytes=0-0"}, follow_redirects=True
+        ) as probe:
+            if probe.status_code not in (200, 206):
+                raise RuntimeError(
+                    f"GitHub uploaded the APK but the public download returned HTTP {probe.status_code}."
+                )
+        return asset_url
 
 
 async def gh_get_latest_release_url(gh_idx: int) -> str | None:

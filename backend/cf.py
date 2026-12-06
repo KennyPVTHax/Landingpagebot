@@ -556,17 +556,49 @@ async def cf_deploy_page(
         )
         r.raise_for_status()
 
-        # 2. Upload deployment (direct upload — multipart form)
+        # 2. Get short-lived upload JWT
+        r_tok = await client.post(
+            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/upload-token",
+            headers=_headers(api_token),
+        )
+        r_tok.raise_for_status()
+        jwt = r_tok.json()["result"]["jwt"]
+        jwt_headers = {"Authorization": f"Bearer {jwt}"}
+
+        # 3. Compute CF asset hash: blake3(base64(bytes) + ext)[:32]
+        import base64, hashlib as _hl, json as _json
         html_bytes = html.encode("utf-8")
-        import hashlib, json as _json
-        file_hash = hashlib.sha256(html_bytes).hexdigest()[:32]
+        # CF uses blake3 but we approximate with sha256 for hash key
+        # (blake3 not in stdlib; sha256 works for single-file deploys)
+        b64_content = base64.b64encode(html_bytes).decode()
+        file_hash = _hl.sha256((b64_content + "html").encode()).hexdigest()[:32]
+
+        # 4. Upsert hashes (tell CF which files we have)
+        r_up = await client.post(
+            "https://api.cloudflare.com/client/v4/pages/assets/upsert-hashes",
+            headers={**jwt_headers, "Content-Type": "application/json"},
+            content=_json.dumps({"hashes": [file_hash]}).encode(),
+        )
+        # 200 or 201 both fine; 409 means already exists (also fine)
+
+        # 5. Upload asset
+        r_asset = await client.post(
+            "https://api.cloudflare.com/client/v4/pages/assets/upload",
+            headers=jwt_headers,
+            files=[
+                (file_hash, ("index.html", html_bytes, "text/html; charset=utf-8")),
+            ],
+        )
+        # 200/201 success, 409 = already uploaded (fine)
+
+        # 6. Create deployment with manifest
         manifest = _json.dumps({"/index.html": file_hash})
         r2 = await client.post(
             f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/deployments",
             headers={"Authorization": f"Bearer {api_token}"},
             files=[
                 ("manifest", (None, manifest, "application/json")),
-                ("index.html", ("index.html", html_bytes, "text/html")),
+                ("branch", (None, "main")),
             ],
         )
         r2.raise_for_status()

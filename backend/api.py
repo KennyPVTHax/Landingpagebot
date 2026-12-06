@@ -173,9 +173,10 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
         tg_user = _verify_initdata_hmac(init_data, MINI_APP_SECRET)
 
     if tg_user is None:
-        # Debug: show first 200 chars and try HMAC manually
+        # Debug: test HMAC with signature INCLUDED in data-check-string
         import hmac as _hmac
-        _pairs = []
+        _pairs_with_sig = []
+        _pairs_no_sig = []
         _hash_val = None
         for _pair in init_data.split("&"):
             if "=" not in _pair:
@@ -183,18 +184,20 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
             _k, _, _v = _pair.partition("=")
             if _k == "hash":
                 _hash_val = _v
-            elif _k != "signature":
-                _pairs.append(f"{_k}={_v}")
-        _pairs.sort()
-        _dc = "\n".join(_pairs)
+            else:
+                _pairs_with_sig.append(f"{_k}={_v}")
+                if _k != "signature":
+                    _pairs_no_sig.append(f"{_k}={_v}")
+        _pairs_with_sig.sort()
+        _pairs_no_sig.sort()
         _secret = _hmac.new(b"WebAppData", MINI_APP_SECRET.encode(), __import__("hashlib").sha256).digest()
-        _expected = _hmac.new(_secret, _dc.encode(), __import__("hashlib").sha256).hexdigest()
-        logger.warning("Auth failed. len=%d has_hash=%s has_sig=%s hash_match=%s init_data_start=%r",
+        _exp_with = _hmac.new(_secret, "\n".join(_pairs_with_sig).encode(), __import__("hashlib").sha256).hexdigest()
+        _exp_no = _hmac.new(_secret, "\n".join(_pairs_no_sig).encode(), __import__("hashlib").sha256).hexdigest()
+        logger.warning("Auth failed. len=%d hash_match_with_sig=%s hash_match_no_sig=%s init_data=%r",
                        len(init_data),
-                       "hash=" in init_data,
-                       "signature=" in init_data,
-                       _hash_val == _expected if _hash_val else "no_hash",
-                       init_data[:120])
+                       _hash_val == _exp_with if _hash_val else "no_hash",
+                       _hash_val == _exp_no if _hash_val else "no_hash",
+                       init_data)
         return None, None
 
     tg_id = int(tg_user["id"])

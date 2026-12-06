@@ -1,14 +1,14 @@
 """
 api.py — aiohttp routes matching miniapp-review.html expectations
 Routes all under /account/api/...
-initData verified via Ed25519 Telegram public key (NOT HMAC bot token)
+initData verified via Ed25519 Telegram public key (bot_id:WebAppData prefix).
 """
+import base64
 import json
-import hashlib
 import time
 import secrets
 import logging
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qsl
 
 from aiohttp import web
 
@@ -52,101 +52,53 @@ routes = web.RouteTableDef()
 
 # ── initData verification ─────────────────────────────────────────────────────
 
-def _verify_initdata(init_data: str) -> dict | None:
+def _verify_initdata(init_data: str, bot_token: str, *, max_age: int = 3600) -> dict | None:
     """
-    Verify Telegram Mini App initData using Ed25519 public key.
-    Returns parsed user dict on success, None on failure.
+    Verify Telegram Mini App initData via Ed25519 (Bot API ≥ 7.0).
+
+    Algorithm (https://core.telegram.org/bots/webapps#validating-data-for-third-party-use):
+      1. URL-decode all fields with parse_qsl.
+      2. Remove both 'signature' and 'hash' from the field set.
+      3. Sort remaining fields and join as "key=value\n..." lines.
+      4. Message  = "{bot_id}:WebAppData\n{data_check_string}"
+      5. Verify signature against Telegram's fixed Ed25519 public key.
+      6. Reject if auth_date is older than max_age seconds.
     """
     try:
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         from cryptography.exceptions import InvalidSignature
-        import base64
 
-        params = parse_qs(init_data, keep_blank_values=True)
+        bot_id = int(bot_token.split(":")[0])
 
-        # Extract signature
-        sig_b64 = params.get("signature", [None])[0]
+        # URL-decode all fields exactly once
+        pairs = parse_qsl(init_data, keep_blank_values=True,
+                          strict_parsing=True, max_num_fields=64,
+                          encoding="utf-8", errors="strict")
+        fields = dict(pairs)
+        if len(fields) != len(pairs):   # duplicate keys → reject
+            return None
+
+        # Extract signature (required for Ed25519 path)
+        sig_b64 = fields.pop("signature", None)
         if not sig_b64:
             return None
+        fields.pop("hash", None)        # exclude hash too
 
-        # Build data-check-string using RAW (non-decoded) pairs, excluding signature
-        raw_pairs = []
-        for pair in init_data.split("&"):
-            if "=" not in pair:
-                continue
-            k, _, v = pair.partition("=")
-            if k == "signature":
-                continue
-            raw_pairs.append(f"{k}={v}")
-        raw_pairs.sort()
-        data_check = "\n".join(raw_pairs)
+        # Build data-check-string
+        data_check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+        message = f"{bot_id}:WebAppData\n{data_check}".encode()
 
-        # Message format: "WebAppData\n{data_check_string}"
-        message = f"WebAppData\n{data_check}".encode()
+        # Verify
+        pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(TELEGRAM_ED25519_KEY_HEX))
+        sig = base64.urlsafe_b64decode(sig_b64.rstrip("=") + "==")
+        pub.verify(sig, message)
 
-        # Verify Ed25519 signature
-        pub_key_bytes = bytes.fromhex(TELEGRAM_ED25519_KEY_HEX)
-        pub_key = Ed25519PublicKey.from_public_bytes(pub_key_bytes)
-        sig_bytes = base64.urlsafe_b64decode(sig_b64 + "==")
-        pub_key.verify(sig_bytes, message)
-
-        # Parse user
-        user_json = params.get("user", [None])[0]
-        if not user_json:
-            return None
-        user = json.loads(unquote(user_json))
-
-        # Check auth_date freshness (allow 1h)
-        auth_date = int(params.get("auth_date", ["0"])[0])
-        if time.time() - auth_date > 3600:
+        # Freshness check
+        auth_date = int(fields.get("auth_date", 0))
+        if abs(time.time() - auth_date) > max_age:
             return None
 
-        return user
-
-    except Exception:
-        return None
-
-
-def _verify_initdata_hmac(init_data: str, bot_token: str) -> dict | None:
-    """
-    HMAC-SHA256 verification using bot token (standard Telegram Mini App method).
-    Uses raw (URL-encoded) values in data-check-string, matching Telegram's hash.
-    """
-    try:
-        import hmac as hmac_module
-
-        # Parse raw pairs without URL-decoding (Telegram hashes raw values)
-        hash_val = None
-        pairs = []
-        for pair in init_data.split("&"):
-            if "=" not in pair:
-                continue
-            k, _, v = pair.partition("=")
-            if k == "hash":
-                hash_val = v
-            else:
-                pairs.append(f"{k}={v}")
-
-        if not hash_val:
-            return None
-
-        pairs.sort()
-        data_check = "\n".join(pairs)
-
-        secret = hmac_module.new(b"WebAppData", bot_token.encode(), hashlib.sha256).digest()
-        expected = hmac_module.new(secret, data_check.encode(), hashlib.sha256).hexdigest()
-
-        if not hmac_module.compare_digest(hash_val, expected):
-            return None
-
-        # Decode user field after verification passes
-        params = parse_qs(init_data, keep_blank_values=True)
-        user_json = params.get("user", [None])[0]
-        if not user_json:
-            return None
-        user = json.loads(user_json)
-        return user
+        return json.loads(fields["user"])
 
     except Exception:
         return None
@@ -167,37 +119,14 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
     if not init_data:
         return None, None
 
-    tg_user = _verify_initdata(init_data)
+    if not MINI_APP_SECRET:
+        logger.warning("MINI_APP_SECRET not configured — cannot verify initData")
+        return None, None
 
-    if tg_user is None and MINI_APP_SECRET:
-        tg_user = _verify_initdata_hmac(init_data, MINI_APP_SECRET)
+    tg_user = _verify_initdata(init_data, MINI_APP_SECRET)
 
     if tg_user is None:
-        # Debug: test HMAC with signature INCLUDED in data-check-string
-        import hmac as _hmac
-        _pairs_with_sig = []
-        _pairs_no_sig = []
-        _hash_val = None
-        for _pair in init_data.split("&"):
-            if "=" not in _pair:
-                continue
-            _k, _, _v = _pair.partition("=")
-            if _k == "hash":
-                _hash_val = _v
-            else:
-                _pairs_with_sig.append(f"{_k}={_v}")
-                if _k != "signature":
-                    _pairs_no_sig.append(f"{_k}={_v}")
-        _pairs_with_sig.sort()
-        _pairs_no_sig.sort()
-        _secret = _hmac.new(b"WebAppData", MINI_APP_SECRET.encode(), __import__("hashlib").sha256).digest()
-        _exp_with = _hmac.new(_secret, "\n".join(_pairs_with_sig).encode(), __import__("hashlib").sha256).hexdigest()
-        _exp_no = _hmac.new(_secret, "\n".join(_pairs_no_sig).encode(), __import__("hashlib").sha256).hexdigest()
-        logger.warning("Auth failed. len=%d hash_match_with_sig=%s hash_match_no_sig=%s init_data=%r",
-                       len(init_data),
-                       _hash_val == _exp_with if _hash_val else "no_hash",
-                       _hash_val == _exp_no if _hash_val else "no_hash",
-                       init_data)
+        logger.warning("initData verification failed (len=%d)", len(init_data))
         return None, None
 
     tg_id = int(tg_user["id"])

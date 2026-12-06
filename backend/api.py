@@ -791,7 +791,7 @@ async def health(request: web.Request):
 
 
 def build_app() -> web.Application:
-    app = web.Application()
+    app = web.Application(client_max_size=30 * 1024 * 1024)  # 30 MB
     app.add_routes(routes)
     return app
 

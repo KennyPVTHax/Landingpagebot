@@ -548,15 +548,26 @@ async def cf_deploy_page(
             json={
                 "name": project_name,
                 "production_branch": "main",
+                "deployment_configs": {
+                    "production": {"compatibility_date": "2024-01-01"},
+                    "preview": {"compatibility_date": "2024-01-01"},
+                },
             },
         )
         r.raise_for_status()
 
-        # 2. Upload deployment (direct upload)
+        # 2. Upload deployment (direct upload — multipart form)
+        html_bytes = html.encode("utf-8")
+        import hashlib, json as _json
+        file_hash = hashlib.sha256(html_bytes).hexdigest()[:32]
+        manifest = _json.dumps({"/index.html": file_hash})
         r2 = await client.post(
             f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/deployments",
             headers={"Authorization": f"Bearer {api_token}"},
-            files={"file": ("site.zip", zip_bytes, "application/zip")},
+            files=[
+                ("manifest", (None, manifest, "application/json")),
+                ("index.html", ("index.html", html_bytes, "text/html")),
+            ],
         )
         r2.raise_for_status()
 

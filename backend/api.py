@@ -308,28 +308,26 @@ async def api_pages_create(request: web.Request):
                 # No APK supplied yet — page created without install link (can update later)
                 apk_url = ""
 
-        # Create a placeholder page_id row first to get the ID for notify_url
-        page_id = db.create_page(
-            tg_id, subdomain="pending", project_name="pending",
-            title=title, apk_mode=apk_mode, apk_url=apk_url,
-            cf_idx=cf_idx, gh_idx=gh_idx
-        )
-
         # Build notify URL using request host
         scheme = "https" if request.secure else "http"
         notify_base = f"{scheme}://{request.host}"
 
-        # Deploy to Cloudflare Pages
+        # Deploy to Cloudflare Pages first, then save to DB
         subdomain, project_name = await cf.cf_deploy_page(
             cf_idx=cf_idx,
             title=title,
             apk_url=apk_url,
-            page_id=page_id,
+            page_id=0,  # placeholder; not needed by CF deploy
             notify_base_url=notify_base,
         )
 
-        # Update the row with real subdomain
-        db.update_page_subdomain(page_id, subdomain, project_name)
+        # Only insert DB row after CF succeeds — avoids stuck "pending" rows
+        page_id = db.create_page(
+            tg_id, subdomain=subdomain, project_name=project_name,
+            title=title, apk_mode=apk_mode, apk_url=apk_url,
+            cf_idx=cf_idx, gh_idx=gh_idx
+        )
+
         db.audit(tg_id, "create_page", f"id={page_id} subdomain={subdomain}")
 
         return web.json_response({

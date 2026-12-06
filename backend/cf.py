@@ -547,7 +547,7 @@ async def cf_deploy_page(
     pages_proj   = cf["pages_project"]
 
     slug         = _title_to_slug(title)
-    project_name = f"{pages_proj}-{slug}"
+    project_name = slug  # project name = slug → slug.pages.dev
     notify_url   = f"{notify_base_url}/download_notify"
     view_url     = f"{notify_base_url}/view_notify"
 

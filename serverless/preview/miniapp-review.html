@@ -151,7 +151,10 @@ byId("createPageBtn").onclick=async()=>{
       const file=byId("apkFile").files[0];
       if(file){
         const buf=await file.arrayBuffer();
-        const b64=btoa(String.fromCharCode(...new Uint8Array(buf)));
+        const bytes=new Uint8Array(buf);
+        let bin="";const chunk=8192;
+        for(let i=0;i<bytes.length;i+=chunk)bin+=String.fromCharCode(...bytes.subarray(i,i+chunk));
+        const b64=btoa(bin);
         body.apk_file=b64;
       }
     }

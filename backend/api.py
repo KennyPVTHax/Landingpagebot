@@ -166,10 +166,28 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
         tg_user = _verify_initdata_hmac(init_data, MINI_APP_SECRET)
 
     if tg_user is None:
-        logger.warning("Auth failed. init_data length=%d, has_hash=%s, has_signature=%s",
+        # Debug: show first 200 chars and try HMAC manually
+        import hmac as _hmac
+        _pairs = []
+        _hash_val = None
+        for _pair in init_data.split("&"):
+            if "=" not in _pair:
+                continue
+            _k, _, _v = _pair.partition("=")
+            if _k == "hash":
+                _hash_val = _v
+            elif _k != "signature":
+                _pairs.append(f"{_k}={_v}")
+        _pairs.sort()
+        _dc = "\n".join(_pairs)
+        _secret = _hmac.new(b"WebAppData", MINI_APP_SECRET.encode(), __import__("hashlib").sha256).digest()
+        _expected = _hmac.new(_secret, _dc.encode(), __import__("hashlib").sha256).hexdigest()
+        logger.warning("Auth failed. len=%d has_hash=%s has_sig=%s hash_match=%s init_data_start=%r",
                        len(init_data),
                        "hash=" in init_data,
-                       "signature=" in init_data)
+                       "signature=" in init_data,
+                       _hash_val == _expected if _hash_val else "no_hash",
+                       init_data[:120])
         return None, None
 
     tg_id = int(tg_user["id"])

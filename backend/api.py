@@ -70,19 +70,26 @@ def _verify_initdata(init_data: str) -> dict | None:
         if not sig_b64:
             return None
 
-        # Build data-check-string (all fields except signature, sorted)
-        fields = []
-        for k, vals in sorted(params.items()):
+        # Build data-check-string using RAW (non-decoded) pairs, excluding signature
+        raw_pairs = []
+        for pair in init_data.split("&"):
+            if "=" not in pair:
+                continue
+            k, _, v = pair.partition("=")
             if k == "signature":
                 continue
-            fields.append(f"{k}={vals[0]}")
-        data_check = "\n".join(fields)
+            raw_pairs.append(f"{k}={v}")
+        raw_pairs.sort()
+        data_check = "\n".join(raw_pairs)
+
+        # Message format: "WebAppData\n{data_check_string}"
+        message = f"WebAppData\n{data_check}".encode()
 
         # Verify Ed25519 signature
         pub_key_bytes = bytes.fromhex(TELEGRAM_ED25519_KEY_HEX)
         pub_key = Ed25519PublicKey.from_public_bytes(pub_key_bytes)
         sig_bytes = base64.urlsafe_b64decode(sig_b64 + "==")
-        pub_key.verify(sig_bytes, data_check.encode())
+        pub_key.verify(sig_bytes, message)
 
         # Parse user
         user_json = params.get("user", [None])[0]

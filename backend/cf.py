@@ -574,7 +574,8 @@ async def cf_deploy_page(
             ],
         )
         if r2.status_code >= 400:
-            # Fallback: upload raw HTML with manifest
+            # Fallback: CF Pages direct upload manifest API
+            # File part name must be the sha256 hash (CF uses it as content-addressed key)
             import json as _json
             import hashlib as _hashlib
             file_hash = _hashlib.sha256(html_bytes).hexdigest()
@@ -584,7 +585,7 @@ async def cf_deploy_page(
                 headers={"Authorization": f"Bearer {api_token}"},
                 files=[
                     ("manifest", (None, manifest, "application/json")),
-                    ("index.html", ("index.html", html_bytes, "text/html")),
+                    (file_hash, (file_hash, html_bytes, "text/html")),
                 ],
             )
         r2.raise_for_status()

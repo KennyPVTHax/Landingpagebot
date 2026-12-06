@@ -173,7 +173,7 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
                 for digest,package,signer,size in db.execute("SELECT sha256,package_name,signer_sha256,size_bytes FROM releases"):
                     total+=1
                     if (not re.fullmatch(r"[0-9a-fA-F]{64}",digest or "")
-                        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+",package or "")
+                        or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:[.][A-Za-z][A-Za-z0-9_]*)+",package or "")
                         or not re.fullmatch(r"[0-9a-fA-F]{64}",(signer or "").replace(":",""))
                         or not isinstance(size,int) or size<=0):
                         incomplete+=1

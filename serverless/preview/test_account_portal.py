@@ -1,5 +1,6 @@
 import base64,json,sqlite3,tempfile,time,unittest
 from pathlib import Path
+from contextlib import closing
 from urllib.parse import urlencode
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding,PublicFormat
@@ -16,7 +17,7 @@ class AccountPortalTests(unittest.TestCase):
         self.key=Ed25519PrivateKey.generate()
         self.public=self.key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
         self.bot=123456
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript("CREATE TABLE users(telegram_id INTEGER PRIMARY KEY,active_until INTEGER,suspended INTEGER);CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT);CREATE TABLE access_keys(id INTEGER PRIMARY KEY,remaining INTEGER,expires_at INTEGER,duration_days INTEGER DEFAULT 30,key_hash TEXT);")
             db.execute("INSERT INTO users VALUES(200,?,0)",(int(time.time())+10000,))
         self.client=TestClient(make_app(self.bot,{100},self.db,self.prefs,public_key=self.public))
@@ -62,7 +63,7 @@ class AccountPortalTests(unittest.TestCase):
         self.assertFalse(self.db.exists())
     def test_operations_owner_only(self):
         self.assertEqual(self.post("/api/operations",200).status_code,403)
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO audit VALUES(1,'issue')")
             db.execute("INSERT INTO access_keys(id,remaining,expires_at) VALUES(1,2,?)",(int(time.time())+1000,))
         r=self.post("/api/operations",100)
@@ -82,7 +83,7 @@ class AccountPortalTests(unittest.TestCase):
         self.assertEqual(self.post("/api/security/inventory").status_code,403)
         self.assertEqual(self.client.post("/api/security/inventory",json={"init_data":"invalid"}).status_code,401)
     def test_inventory_masks_secrets(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("INSERT INTO access_keys(id,remaining,expires_at,key_hash) VALUES(1,1,?,?)",(int(time.time())+1000,"never-return-this"))
         r=self.post("/api/security/inventory",100)
         self.assertEqual(r.status_code,200)
@@ -91,7 +92,7 @@ class AccountPortalTests(unittest.TestCase):
         self.assertNotIn("key_hash",r.text)
         self.assertNotIn("never-return-this",r.text)
     def test_inventory_pagination(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executemany("INSERT INTO users VALUES(?,?,0)",[(i,0) for i in range(201,231)])
         a=self.post("/api/security/inventory",100,offset=0).json()
         b=self.post("/api/security/inventory",100,offset=25).json()
@@ -110,7 +111,7 @@ class AccountPortalTests(unittest.TestCase):
     def test_release_review_missing_schema_fails_closed(self):
         self.assertEqual(self.post("/api/security/release-review",100).status_code,503)
     def test_release_review_metadata_is_not_authorization(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript("""
                 CREATE TABLE releases(id INTEGER,owner_id INTEGER,slot_id INTEGER,sha256 TEXT,package_name TEXT,signer_sha256 TEXT,size_bytes INTEGER);
                 CREATE TABLE slots(id INTEGER,owner_id INTEGER,enabled INTEGER,approved_release_id INTEGER);
@@ -130,7 +131,7 @@ class AccountPortalTests(unittest.TestCase):
         self.assertEqual(v["independently_verified_releases"],0)
         self.assertFalse(v["publishing_enabled"])
     def test_release_review_does_not_expose_metadata(self):
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.executescript("CREATE TABLE releases(id INTEGER,owner_id INTEGER,slot_id INTEGER,sha256 TEXT,package_name TEXT,signer_sha256 TEXT,size_bytes INTEGER);CREATE TABLE slots(id INTEGER,owner_id INTEGER,enabled INTEGER,approved_release_id INTEGER);ALTER TABLE users ADD COLUMN id INTEGER;")
             db.execute("INSERT INTO releases VALUES(1,1,1,?,?,?,1)",("a"*64,"com.example.private","b"*64))
         before=self.db.read_bytes()
@@ -157,7 +158,7 @@ class AccountPortalTests(unittest.TestCase):
         self.assertEqual(self.post("/api/onboarding/decision",100,scope="apk",telegram_id=200,decision="revoked").status_code,200)
         self.assertEqual(self.post("/api/onboarding/request",200,scope="apk").status_code,409)
         self.post("/api/onboarding/request",200,scope="link")
-        with sqlite3.connect(self.db) as db:
+        with closing(sqlite3.connect(self.db)) as db, db:
             db.execute("UPDATE users SET active_until=0 WHERE telegram_id=200")
         self.assertEqual(self.post("/api/onboarding/decision",100,scope="link",telegram_id=200,decision="approved").status_code,409)
         self.assertEqual(self.post("/api/onboarding/status",200).json()["requests"][1]["status"],"expired")

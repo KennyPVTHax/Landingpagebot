@@ -40,9 +40,24 @@ def _headers(api_token: str) -> dict:
 
 
 def _slug() -> str:
-    """Random 8-char subdomain slug."""
+    """Random 8-char subdomain slug (fallback)."""
     chars = string.ascii_lowercase + string.digits
     return "".join(random.choices(chars, k=8))
+
+
+def _title_to_slug(title: str) -> str:
+    """Convert app title to URL-safe subdomain slug.
+    'My Cool App' → 'my-cool-app'
+    Falls back to random suffix if slug is too short.
+    """
+    import unicodedata
+    # Normalize unicode, lowercase, replace non-alphanum with dash
+    slug = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", slug).strip("-").lower()
+    slug = re.sub(r"-{2,}", "-", slug)
+    if len(slug) < 3:
+        slug = slug + "-" + _slug()[:6]
+    return slug[:50]  # CF subdomain max length
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -523,25 +538,48 @@ async def cf_deploy_page(
     template: str = "playstore",
 ) -> tuple:
     """
-    Deploy a Cloudflare Pages site.
+    Deploy a landing page.
+
+    Strategy (in order):
+      1. VPS local deploy — write HTML to /var/www/pages/<slug>/index.html
+         served by nginx wildcard subdomain. Fast, no external API.
+      2. CF Pages fallback — only if cf account has api_token + account_id
+         AND public_origin is not set (meaning VPS nginx isn't configured).
+
     Returns (slug, project_name).
+    project_name == slug for VPS deploys.
     """
-    cf = _get_cf(cf_idx)
-    api_token   = cf["api_token"]
-    account_id  = cf["account_id"]
-    pages_proj  = cf["pages_project"]   # base project name; we suffix with slug
-    public_origin = cf.get("public_origin", "")
+    cf        = _get_cf(cf_idx)
+    public_origin = cf.get("public_origin", "").rstrip("/")
 
-    slug          = _slug()
-    project_name  = f"{pages_proj}-{slug}"
-    notify_url    = f"{notify_base_url}/download_notify"
-    view_url      = f"{notify_base_url}/view_notify"
+    slug = _title_to_slug(title)
 
-    html = build_page_html(title, apk_url, page_id, notify_url, view_url, template)
-    zip_bytes = _make_zip(html)
+    notify_url = f"{notify_base_url}/download_notify"
+    view_url   = f"{notify_base_url}/view_notify"
+    html       = build_page_html(title, apk_url, page_id, notify_url, view_url, template)
+
+    # ── Strategy 1: VPS nginx (preferred) ────────────────────────────────────
+    if public_origin:
+        import os, aiofiles  # aiofiles already in requirements
+        pages_root = cf.get("pages_root", "/var/www/pages")
+        page_dir   = os.path.join(pages_root, slug)
+        os.makedirs(page_dir, exist_ok=True)
+        html_path  = os.path.join(page_dir, "index.html")
+        # Write synchronously (fast, in-process, no external call)
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write(html)
+        # Return slug as both slug and project_name
+        return slug, slug
+
+    # ── Strategy 2: Cloudflare Pages ─────────────────────────────────────────
+    api_token  = cf["api_token"]
+    account_id = cf["account_id"]
+    pages_proj = cf["pages_project"]
+    project_name = f"{pages_proj}-{slug}"
+    zip_bytes  = _make_zip(html)
 
     async with httpx.AsyncClient(timeout=60) as client:
-        # 1. Create Pages project
+        # Create Pages project
         r = await client.post(
             f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects",
             headers=_headers(api_token),
@@ -550,65 +588,45 @@ async def cf_deploy_page(
                 "production_branch": "main",
                 "deployment_configs": {
                     "production": {"compatibility_date": "2024-01-01"},
-                    "preview": {"compatibility_date": "2024-01-01"},
+                    "preview":    {"compatibility_date": "2024-01-01"},
                 },
             },
         )
         r.raise_for_status()
 
-        # 2. Get short-lived upload JWT
-        r_tok = await client.post(
-            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/upload-token",
-            headers=_headers(api_token),
-        )
-        r_tok.raise_for_status()
-        jwt = r_tok.json()["result"]["jwt"]
-        jwt_headers = {"Authorization": f"Bearer {jwt}"}
-
-        # 3. Compute CF asset hash: blake3(base64(bytes) + ext)[:32]
-        import base64, hashlib as _hl, json as _json
+        # Upload deployment via direct upload (zip + manifest)
+        import hashlib as _hl, json as _json
         html_bytes = html.encode("utf-8")
-        # CF uses blake3 but we approximate with sha256 for hash key
-        # (blake3 not in stdlib; sha256 works for single-file deploys)
-        b64_content = base64.b64encode(html_bytes).decode()
-        file_hash = _hl.sha256((b64_content + "html").encode()).hexdigest()[:32]
-
-        # 4. Upsert hashes (tell CF which files we have)
-        r_up = await client.post(
-            "https://api.cloudflare.com/client/v4/pages/assets/upsert-hashes",
-            headers={**jwt_headers, "Content-Type": "application/json"},
-            content=_json.dumps({"hashes": [file_hash]}).encode(),
-        )
-        # 200 or 201 both fine; 409 means already exists (also fine)
-
-        # 5. Upload asset
-        r_asset = await client.post(
-            "https://api.cloudflare.com/client/v4/pages/assets/upload",
-            headers=jwt_headers,
-            files=[
-                (file_hash, ("index.html", html_bytes, "text/html; charset=utf-8")),
-            ],
-        )
-        # 200/201 success, 409 = already uploaded (fine)
-
-        # 6. Create deployment with manifest
-        manifest = _json.dumps({"/index.html": file_hash})
+        file_hash  = _hl.sha256(html_bytes).hexdigest()[:32]
+        manifest   = _json.dumps({"/index.html": file_hash})
         r2 = await client.post(
             f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/deployments",
             headers={"Authorization": f"Bearer {api_token}"},
             files=[
                 ("manifest", (None, manifest, "application/json")),
+                ("index.html", ("index.html", html_bytes, "text/html")),
                 ("branch", (None, "main")),
             ],
         )
         r2.raise_for_status()
 
-    # CF production URL is project_name.pages.dev
     return slug, project_name
 
 
 async def cf_delete_page(cf_idx: int, project_name: str):
     cf = _get_cf(cf_idx)
+    public_origin = cf.get("public_origin", "")
+
+    # VPS deploy: just remove the directory
+    if public_origin:
+        import os, shutil
+        pages_root = cf.get("pages_root", "/var/www/pages")
+        page_dir   = os.path.join(pages_root, project_name)
+        if os.path.isdir(page_dir):
+            shutil.rmtree(page_dir, ignore_errors=True)
+        return
+
+    # CF Pages delete
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.delete(
             f"https://api.cloudflare.com/client/v4/accounts/{cf['account_id']}/pages/projects/{project_name}",

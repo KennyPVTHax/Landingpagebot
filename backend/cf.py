@@ -24,11 +24,21 @@ def _slug() -> str:
     return "".join(random.choices(chars, k=8))
 
 
-def build_page_html(title: str, apk_url: str, page_id: int, notify_url: str) -> str:
+def build_page_html(title: str, apk_url: str, page_id: int,
+                    notify_url: str, view_url: str = "") -> str:
     """
     Returns the HTML for the landing page.
-    notify_url: the full URL that CF Worker will POST to on APK download click.
+    notify_url: POST on APK download click.
+    view_url:   POST on page load (view tracking).
     """
+    view_script = ""
+    if view_url:
+        view_script = f"""
+  fetch("{view_url}",{{method:"POST",keepalive:true,
+    headers:{{"Content-Type":"application/json"}},
+    body:JSON.stringify({{page_id:{page_id}}})
+  }}).catch(()=>{{}});"""
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -55,11 +65,14 @@ def build_page_html(title: str, apk_url: str, page_id: int, notify_url: str) -> 
   <h1>📱 {title}</h1>
   <p>Tap the button below to download the app.</p>
   <a class="btn" href="{apk_url}" id="dl"
-     onclick="notify()">⬇ Download APK</a>
+     onclick="notifyDl()">⬇ Install APK</a>
   <p class="note">Enable "Install unknown apps" in settings.</p>
 </div>
 <script>
-function notify(){{
+(function(){{
+  // View tracking on page load{view_script}
+}})();
+function notifyDl(){{
   fetch("{notify_url}",{{method:"POST",keepalive:true,
     headers:{{"Content-Type":"application/json"}},
     body:JSON.stringify({{page_id:{page_id}}})
@@ -98,8 +111,9 @@ async def cf_deploy_page(
     slug          = _slug()
     project_name  = f"{pages_proj}-{slug}"
     notify_url    = f"{notify_base_url}/download_notify"
+    view_url      = f"{notify_base_url}/view_notify"
 
-    html = build_page_html(title, apk_url, page_id, notify_url)
+    html = build_page_html(title, apk_url, page_id, notify_url, view_url)
     zip_bytes = _make_zip(html)
 
     async with httpx.AsyncClient(timeout=60) as client:
@@ -123,15 +137,8 @@ async def cf_deploy_page(
         r2.raise_for_status()
         deploy_data = r2.json()
 
-    cf_subdomain = deploy_data["result"].get("url", "")
-    # CF gives something like https://<hash>.pages.dev, production is project.pages.dev
-    prod_url = f"https://{project_name}.pages.dev"
-
-    return {
-        "subdomain": slug,
-        "project_name": project_name,
-        "url": prod_url,
-    }
+    # CF production URL is project_name.pages.dev
+    return slug, project_name
 
 
 async def cf_delete_page(cf_idx: int, project_name: str):

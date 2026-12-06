@@ -136,6 +136,26 @@ byId("apkMode").onchange=()=>{
   byId("apkUploadRow").hidden=isCustom;
   byId("apkUrlRow").hidden=!isCustom;
 };
+function readApkBase64(file){
+  if(!file.size || file.size>20*1024*1024){
+    throw new Error("Select an APK between 1 byte and 20 MB.");
+  }
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    const timer=setTimeout(()=>reader.abort(),15000);
+    const finish=(callback,value)=>{clearTimeout(timer);callback(value);};
+    reader.onload=()=>{
+      const result=String(reader.result);
+      const separator=result.indexOf(",");
+      if(separator<0)finish(reject,new Error("Could not read the selected APK."));
+      else finish(resolve,result.slice(separator+1));
+    };
+    reader.onerror=()=>finish(reject,new Error("Could not read the APK. Save it to Downloads and select it again."));
+    reader.onabort=()=>finish(reject,new Error("APK read timed out. Save it to Downloads and select it again."));
+    try{reader.readAsDataURL(file);}
+    catch(error){finish(reject,error);}
+  });
+}
 byId("createPageBtn").onclick=async()=>{
   if(!verified)return;
   const title=byId("pageTitle").value.trim();
@@ -150,14 +170,11 @@ byId("createPageBtn").onclick=async()=>{
     } else {
       const file=byId("apkFile").files[0];
       if(file){
-        const buf=await file.arrayBuffer();
-        const bytes=new Uint8Array(buf);
-        let bin="";const chunk=8192;
-        for(let i=0;i<bytes.length;i+=chunk)bin+=String.fromCharCode(...bytes.subarray(i,i+chunk));
-        const b64=btoa(bin);
-        body.apk_file=b64;
+        byId("createPageStatus").textContent="Reading file…";
+        body.apk_file=await readApkBase64(file);
       }
     }
+    byId("createPageStatus").textContent="Uploading & deploying…";
     const r=await post("pages/create",body);
     byId("createPageStatus").innerHTML='🎉 Your website is ready! <a href="'+r.url+'" style="color:var(--accent);text-decoration:underline" target="_blank">'+r.url+'</a>';
     byId("pageTitle").value="";
@@ -204,23 +221,20 @@ async function loadPages(){
         const mode=box.querySelector(`[data-upd-mode="${p.id}"]`).value;
         const statusEl=box.querySelector(`[data-upd-status="${p.id}"]`);
         const btn=box.querySelector(`[data-upd-submit="${p.id}"]`);
-        const body={page_id:p.id,apk_mode:mode};
-        if(mode==="url"){
-          const url=box.querySelector(`[data-upd-url="${p.id}"]`).value.trim();
-          if(!url){statusEl.textContent="URL required.";return;}
-          body.apk_url=url;
-        } else {
-          const file=box.querySelector(`[data-upd-file="${p.id}"]`).files[0];
-          if(!file){statusEl.textContent="Select an APK file.";return;}
-          statusEl.textContent="Reading file…";
-          const buf=await file.arrayBuffer();
-          const bytes2=new Uint8Array(buf);
-          let bin2="";const chunk2=8192;
-          for(let i=0;i<bytes2.length;i+=chunk2)bin2+=String.fromCharCode(...bytes2.subarray(i,i+chunk2));
-          body.apk_file=btoa(bin2);
-        }
-        btn.disabled=true;statusEl.textContent="Uploading & deploying…";
+        btn.disabled=true;
         try{
+          const body={page_id:p.id,apk_mode:mode==="url"?"custom":mode};
+          if(mode==="url"){
+            const url=box.querySelector(`[data-upd-url="${p.id}"]`).value.trim();
+            if(!url)throw new Error("URL required.");
+            body.apk_url=url;
+          } else {
+            const file=box.querySelector(`[data-upd-file="${p.id}"]`).files[0];
+            if(!file)throw new Error("Select an APK file.");
+            statusEl.textContent="Reading file…";
+            body.apk_file=await readApkBase64(file);
+          }
+          statusEl.textContent="Uploading & deploying…";
           const r=await post("pages/update-apk",body);
           statusEl.textContent="✓ APK updated! "+r.apk_url;
           setTimeout(()=>{box.querySelector(`[data-upd-form="${p.id}"]`).hidden=true;box.querySelector(`[data-upd="${p.id}"]`).textContent="📦 Update APK";},3000);

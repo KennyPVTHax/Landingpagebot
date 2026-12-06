@@ -17,7 +17,7 @@ class AccountPortalTests(unittest.TestCase):
         self.public=self.key.public_key().public_bytes(Encoding.Raw,PublicFormat.Raw)
         self.bot=123456
         with sqlite3.connect(self.db) as db:
-            db.executescript("CREATE TABLE users(telegram_id INTEGER PRIMARY KEY,active_until INTEGER,suspended INTEGER);CREATE TABLE audit(id INTEGER PRIMARY KEY);")
+            db.executescript("CREATE TABLE users(telegram_id INTEGER PRIMARY KEY,active_until INTEGER,suspended INTEGER);CREATE TABLE audit(id INTEGER PRIMARY KEY,action TEXT);CREATE TABLE access_keys(id INTEGER PRIMARY KEY,remaining INTEGER,expires_at INTEGER);")
             db.execute("INSERT INTO users VALUES(200,?,0)",(int(time.time())+10000,))
         self.client=TestClient(make_app(self.bot,{100},self.db,self.prefs,public_key=self.public))
         self.addCleanup(self.client.close)
@@ -54,3 +54,26 @@ class AccountPortalTests(unittest.TestCase):
             self.assertEqual(self.post(path).status_code,404)
     def test_html_served(self):
         self.assertIn("Branch",self.client.get("/").text)
+
+    def test_readiness(self):
+        self.assertEqual(self.client.get("/health").status_code,200)
+        self.db.unlink()
+        self.assertEqual(self.client.get("/health").status_code,503)
+        self.assertFalse(self.db.exists())
+    def test_operations_owner_only(self):
+        self.assertEqual(self.post("/api/operations",200).status_code,403)
+        with sqlite3.connect(self.db) as db:
+            db.execute("INSERT INTO audit VALUES(1,'issue')")
+            db.execute("INSERT INTO access_keys VALUES(1,2,?)",(int(time.time())+1000,))
+        r=self.post("/api/operations",100)
+        self.assertEqual(r.status_code,200)
+        self.assertEqual(r.json()["audit_counts"]["issue"],1)
+        self.assertEqual(r.json()["available_keys"],1)
+    def test_validation_does_not_echo_signed_data(self):
+        raw=self.sign()
+        r=self.client.post("/api/preferences",json={"init_data":raw,"own_activity_notifications":"invalid","timezone":"UTC"})
+        self.assertEqual(r.status_code,422)
+        self.assertNotIn(raw,r.text)
+        self.assertEqual(r.json(),{"detail":"Invalid request"})
+    def test_no_store(self):
+        self.assertEqual(self.post("/api/account").headers["cache-control"],"no-store")

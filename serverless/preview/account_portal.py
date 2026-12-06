@@ -16,7 +16,8 @@ from urllib.parse import parse_qsl
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from account_preferences import Preferences
@@ -76,6 +77,11 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
         r.headers["X-Content-Type-Options"]="nosniff"
         r.headers["Referrer-Policy"]="no-referrer"
         return r
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        # Never reflect signed Telegram initialization data in validation responses.
+        return JSONResponse({"detail":"Invalid request"},status_code=422)
+
     def actor(data):
         try:
             return verify(data.init_data,bot_id,public_key=public_key)
@@ -86,6 +92,15 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
         return Path(__file__).with_name("account-portal.html").read_text(encoding="utf-8")
     @app.get("/health")
     def health():
+        try:
+            with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("SELECT telegram_id,active_until,suspended FROM users LIMIT 0")
+                db.execute("SELECT id FROM audit LIMIT 0")
+            with closing(sqlite3.connect(Path(preferences).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+                db.execute("SELECT actor_id,timezone,own_activity_notifications FROM account_preferences LIMIT 0")
+        except (OSError,sqlite3.Error):
+            return JSONResponse({"ok":False,"mode":"account-portal"},status_code=503)
         return {"ok":True,"mode":"account-portal"}
     @app.post("/api/account")
     def get_account(data:Request):
@@ -97,6 +112,24 @@ def make_app(bot_id,owners,database,preferences,*,public_key=TELEGRAM_KEY):
             return result
         except sqlite3.Error:
             raise HTTPException(503,"Account database unavailable") from None
+    @app.post("/api/operations")
+    def operations(data:Request):
+        if actor(data) not in owners:
+            raise HTTPException(403,"Owner access required")
+        try:
+            with closing(sqlite3.connect(Path(database).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                actions=("issue","redeem","grant","setexpiry","suspend","revoke_key")
+                # Only counts of known actions; no raw audit descriptions or identities.
+                counts={a:db.execute("SELECT COUNT(*) FROM audit WHERE action=?",(a,)).fetchone()[0] for a in actions}
+                total=db.execute("SELECT COUNT(*) FROM audit").fetchone()[0]
+                counts["other"]=total-sum(counts.values())
+                available=db.execute("SELECT COUNT(*) FROM access_keys WHERE remaining>0 AND expires_at>?",(int(time.time()),)).fetchone()[0]
+            return {"database":"readable","available_keys":available,"audit_counts":counts}
+        except (OSError,sqlite3.Error):
+            raise HTTPException(503,"Operations data unavailable") from None
+
     @app.post("/api/preferences")
     def update_preferences(data:PreferenceRequest):
         uid=actor(data)

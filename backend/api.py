@@ -3,7 +3,9 @@ api.py — aiohttp routes matching miniapp-review.html expectations
 Routes all under /account/api/...
 initData verified via Ed25519 Telegram public key (bot_id:WebAppData prefix).
 """
+import asyncio
 import base64
+import hmac
 import json
 import time
 import secrets
@@ -335,6 +337,8 @@ async def api_pages_create(request: web.Request):
         )
 
         db.audit(tg_id, "create_page", f"id={page_id} subdomain={subdomain}")
+        from bot import send_page_link
+        asyncio.create_task(send_page_link(tg_id, subdomain))
 
         return web.json_response({
             "ok": True,
@@ -455,6 +459,8 @@ async def api_pages_update_apk(request: web.Request):
         conn.commit()
         conn.close()
 
+        from bot import send_page_link
+        asyncio.create_task(send_page_link(tg_id, page["subdomain"]))
         return web.json_response({"ok": True, "apk_url": apk_url})
     except Exception as e:
         logger.exception("update_apk error")
@@ -726,6 +732,37 @@ async def api_release_review(request: web.Request):
 
 
 # ── Download notify ────────────────────────────────────────────────────────────
+
+@routes.post("/account/api/public/pages/{slug}/{event:view|download}")
+async def record_public_page_event(request: web.Request):
+    slug = request.match_info["slug"]
+    event = request.match_info["event"]
+    origin = f"https://{slug}.pages.dev"
+    if request.headers.get("Origin") != origin:
+        return web.Response(status=403)
+    signature = await request.content.read(65)
+    if len(signature) != 64 or not hmac.compare_digest(
+        signature, cf.page_event_signature(slug, event).encode("ascii")
+    ):
+        return web.Response(status=403)
+    conn = db.get_conn()
+    try:
+        page = conn.execute(
+            """SELECT p.id, p.title, p.apk_url, u.telegram_id
+               FROM pages AS p JOIN users AS u ON p.user_id = u.id
+               WHERE p.subdomain = ? AND p.enabled = 1""",
+            (slug,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not page or (event == "download" and not page["apk_url"]):
+        return web.Response(status=404)
+    db.record_event(page["id"], event)
+    if event == "download":
+        from bot import send_download_alert
+        asyncio.create_task(send_download_alert(page["telegram_id"], page["title"], slug))
+    return web.Response(status=204)
+
 
 @routes.post("/download_notify")
 async def download_notify(request: web.Request):

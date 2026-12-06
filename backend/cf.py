@@ -6,6 +6,7 @@ Templates:
 """
 import asyncio
 import html as html_lib
+import hmac
 import shutil
 import logging
 import os
@@ -18,7 +19,7 @@ import re
 import string
 import random
 import json
-from config import CF_ACCOUNTS as _CF_ACCOUNTS_ENV
+from config import CF_ACCOUNTS as _CF_ACCOUNTS_ENV, INTERNAL_TOKEN
 
 
 def _cf_accounts():
@@ -531,6 +532,37 @@ def build_page_html(title: str, apk_url: str, page_id: int,
     return _build_playstore_html(title, apk_url, page_id, notify_url, view_url)
 
 
+def page_event_signature(slug: str, event: str) -> str:
+    return hmac.digest(
+        INTERNAL_TOKEN.encode(), f"pages-event:v1:{slug}:{event}".encode(), "sha256"
+    ).hex()
+
+
+def _page_analytics(domain: str, apk_url: str) -> str:
+    slug = domain.removesuffix(".pages.dev")
+    config = json.dumps({
+        "base": f"https://studio.nemesispanel.shop/account/api/public/pages/{slug}",
+        "view": page_event_signature(slug, "view"),
+        "download": page_event_signature(slug, "download"),
+        "apk": apk_url,
+    }).replace("<", "\\u003c")
+    return """<script>
+(() => {
+  const config = """ + config + """;
+  const track = event => navigator.sendBeacon(config.base + "/" + event, config[event]);
+  track("view");
+  if (!config.apk) return;
+  const apk = new URL(config.apk, location.href).href;
+  document.addEventListener("click", event => {
+    const button = event.target.closest("a[href], [data-apk-install], #download-btn, #install-btn, #cta-btn");
+    if (button && (button.href === apk || button.matches("[data-apk-install], #download-btn, #install-btn, #cta-btn"))) {
+      track("download");
+    }
+  }, {capture: true});
+})();
+</script>"""
+
+
 async def cf_deploy_page(
     cf_idx: int,
     title: str,
@@ -567,7 +599,7 @@ async def cf_deploy_page(
         html = build_page_html(
             title, apk_url, page_id,
             f"{notify_base_url}/download_notify",
-            f"{notify_base_url}/view_notify",
+            "",
             template,
         )
     marker = f'<meta name="landingbot-revision" content="{revision}">'
@@ -591,6 +623,7 @@ async def cf_deploy_page(
         if not re.fullmatch(r"[a-z0-9-]+\.pages\.dev", domain):
             raise RuntimeError("Cloudflare Pages returned an unexpected production hostname.")
 
+        html = re.sub(r"</head>", lambda match: _page_analytics(domain, apk_url) + match[0], html, count=1, flags=re.I)
         with tempfile.TemporaryDirectory(prefix="landingbot-pages-") as directory:
             if bundle is not None:
                 shutil.copytree(bundle, directory, dirs_exist_ok=True)

@@ -5,6 +5,8 @@ import logging
 import asyncio
 import json
 import time
+from datetime import datetime, timezone
+from html import escape
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.types import Message, BotCommand, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.filters import Command, CommandStart
@@ -28,18 +30,26 @@ def is_admin(msg: Message) -> bool:
     return msg.from_user.id in ADMIN_IDS
 
 
+async def send_page_link(telegram_id: int, subdomain: str):
+    try:
+        await bot.send_message(telegram_id, f"Your new link is https://{subdomain}.pages.dev")
+    except Exception:
+        log.exception("Could not send the page link to %s", telegram_id)
+
+
 async def send_download_alert(telegram_id: int, page_title: str, subdomain: str):
-    """Send notification to page owner when someone clicks Download."""
+    """Send notification to the page owner after a download click."""
+    when = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
     try:
         await bot.send_message(
             telegram_id,
-            f"📥 <b>APK Downloaded!</b>\n\n"
-            f"Page: <b>{page_title}</b>\n"
-            f"Site: <code>{subdomain}.pages.dev</code>\n\n"
-            f"Someone just tapped the download button on your landing page! 🎉"
+            f"📥 <b>Download clicked</b>\n"
+            f"Page: <b>{escape(page_title or subdomain)}</b>\n"
+            f"Site: https://{escape(subdomain)}.pages.dev\n"
+            f"Time: {when}",
         )
-    except Exception as e:
-        log.warning("send_download_alert failed for %s: %s", telegram_id, e)
+    except Exception:
+        log.exception("Could not send the download click alert to %s", telegram_id)
 
 
 # ── User commands ──────────────────────────────────────────────────────────────
@@ -236,11 +246,15 @@ async def apk_page_callback(cb: CallbackQuery):
     """Callback when user picks a page for APK update."""
     _, page_id_str, *_ = cb.data.split(":", 2)
     page = db.get_page_by_id(int(page_id_str))
-    if not page:
+    if not page or not page["enabled"]:
         await cb.answer("Page not found.", show_alert=True)
         return
 
     tg_id = cb.from_user.id
+    user = db.get_user(tg_id)
+    if not user or not db.is_user_active(user):
+        await cb.answer("Your account is inactive.", show_alert=True)
+        return
     user_pages = db.get_user_pages(tg_id)
     if not any(p["id"] == int(page_id_str) for p in user_pages):
         await cb.answer("Not your page.", show_alert=True)
@@ -265,7 +279,7 @@ async def _apk_upload_and_update(msg: Message, page: dict, doc, tg_id: int = Non
         tg_id = msg.from_user.id
 
     status_msg = await msg.answer(
-        f"⏳ Uploading APK for <b>{page['title']}</b>...\n"
+        f"⏳ Uploading APK for <b>{escape(page['title'])}</b>...\n"
         f"This may take 30-60 seconds."
     )
 
@@ -292,40 +306,33 @@ async def _apk_upload_and_update(msg: Message, page: dict, doc, tg_id: int = Non
         rel = await gh_module.gh_create_release(gh_idx, tag, page["title"])
         apk_url = await gh_module.gh_upload_apk(gh_idx, rel["id"], apk_bytes, fname)
 
-        # Update DB
-        conn = db.get_conn()
-        conn.execute(
-            "UPDATE pages SET apk_url=?, apk_mode='github' WHERE id=?",
-            (apk_url, page["id"])
+        subdomain, _ = await cf_module.cf_deploy_page(
+            cf_idx=page["cf_account_idx"],
+            title=page["title"],
+            apk_url=apk_url,
+            page_id=page["id"],
+            notify_base_url="https://studio.nemesispanel.shop",
+            project_name=page["project_name"],
+            template=page["template"],
         )
-        conn.commit()
-        conn.close()
 
-        # Redeploy CF page with new APK URL
-        cf_accs = cf_module._cf_accounts()
-        if cf_accs:
-            cf_idx = page["cf_account_idx"]
-            notify_base = "https://studio.nemesispanel.shop"
-            await cf_module.cf_deploy_page(
-                cf_idx=cf_idx,
-                title=page["title"],
-                apk_url=apk_url,
-                page_id=page["id"],
-                notify_base_url=notify_base,
-            )
+        conn = db.get_conn()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE pages SET apk_url=?, apk_mode='github' WHERE id=?",
+                    (apk_url, page["id"]),
+                )
+        finally:
+            conn.close()
 
         db.audit(tg_id, "apk_update_via_chat", f"page_id={page['id']}")
 
-        await status_msg.edit_text(
-            f"✅ <b>APK Updated!</b>\n\n"
-            f"Page: <b>{page['title']}</b>\n"
-            f"Site: <code>{page['subdomain']}.pages.dev</code>\n"
-            f"APK: <a href='{apk_url}'>Download link</a>"
-        )
+        await status_msg.edit_text(f"✅ APK updated. Your new link is https://{subdomain}.pages.dev")
 
     except Exception as e:
         logging.exception("APK upload via chat failed")
-        await status_msg.edit_text(f"❌ Upload failed: {e}")
+        await status_msg.edit_text(f"❌ Upload failed: {escape(str(e))}")
 
 
 async def set_commands():

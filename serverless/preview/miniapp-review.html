@@ -28,8 +28,17 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 </section>
 <section class="screen" id="pages" hidden>
 <div class="heading"><h2>My pages</h2><p>Two active page slots · no templates configured</p></div>
-<div class="panel empty"><div class="symbol">□</div><h3>Page data unavailable</h3><p>Release management is not connected.</p><button class="full" disabled>Create page</button></div>
-<div class="panel"><h3>History</h3><p>Historical page data is not connected.</p></div>
+<div class="panel" id="createPagePanel">
+<h3>Create new page</h3>
+<label class="field">Page title<input id="pageTitle" placeholder="App name"></label>
+<label class="field">APK mode
+<select id="apkMode"><option value="github">Upload APK → GitHub Releases</option><option value="custom">Custom URL</option></select></label>
+<div id="apkUploadRow"><label class="field">APK file<input type="file" id="apkFile" accept=".apk"></label></div>
+<div id="apkUrlRow" hidden><label class="field">APK download URL<input id="apkUrl" placeholder="https://..."></label></div>
+<button class="full" id="createPageBtn" disabled>Create page</button>
+<p class="status" id="createPageStatus">Verify your account to create pages.</p>
+</div>
+<div id="pagesList"></div>
 </section>
 <section class="screen" id="access" hidden>
 <div class="heading"><h2>Access & accounts</h2><p>Key management and validity controls</p></div>
@@ -38,17 +47,33 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 </section>
 <section class="screen" id="analytics" hidden>
 <div class="heading"><h2>Analytics</h2><p>Personal lifetime and historical records</p></div><p>Release analytics are not connected. Unavailable counts are shown as dashes, not zero.</p>
-<div class="grid"><div class="metric"><small>Pages created</small><b>—</b></div><div class="metric"><small>Page views</small><b>—</b></div><div class="metric"><small>Download clicks</small><b>—</b></div><div class="metric"><small>Verified downloads</small><b>—</b></div></div>
-<div class="panel empty"><h3>No activity connected</h3><p>Deleted pages remain a separate historical reporting requirement.</p></div>
-<div class="owner-only panel" hidden><h3>Platform totals</h3><p>Overall pages, views and downloads appear separately from personal analytics.</p><div class="grid"><div class="metric"><small>Pages</small><b>—</b></div><div class="metric"><small>Views</small><b>—</b></div><div class="metric"><small>Downloads</small><b>—</b></div></div></div>
+<div class="grid"><div class="metric"><small>Pages created</small><b id="statPages">—</b></div><div class="metric"><small>Page views</small><b id="statViews">—</b></div><div class="metric"><small>Download clicks</small><b id="statDownloads">—</b></div></div>
+<div class="owner-only panel" hidden><h3>Platform totals</h3><div class="grid"><div class="metric"><small>Total pages</small><b id="platPages">—</b></div><div class="metric"><small>Total views</small><b id="platViews">—</b></div><div class="metric"><small>Total downloads</small><b id="platDownloads">—</b></div></div></div>
 </section>
 <section class="screen" id="settings" hidden>
 <div class="heading"><h2>Settings</h2><p>Personal preferences and connection status</p></div>
 <div class="panel"><h3>Personal notifications</h3><label class="toggle sub"><input type="checkbox" id="notify" disabled>Notify me about my own activity</label><label class="field">Timestamp timezone<select id="tz" disabled><option value="Asia/Kolkata">IST (Asia/Kolkata)</option><option value="UTC">UTC</option></select></label><button id="savePrefs" class="full" type="button" disabled>Save preferences</button><p id="prefstatus" class="status" role="status">Verify your account to load saved preferences. Delivery is not connected.</p></div>
 <div class="owner-only" hidden>
-<div class="panel"><div class="row"><div><h3>Cloudflare configuration</h3><p>No authorized connection configured</p></div><span class="pill">Not connected</span></div><button class="full" disabled>Manage configuration</button><small>Secure credential entry is unavailable.</small></div>
-<div class="panel"><div class="row"><div><h3>GitHub configuration</h3><p>No authorized connection configured</p></div><span class="pill">Not connected</span></div><button class="full" disabled>Manage configuration</button><small>Secure credential entry is unavailable.</small></div>
-<div class="panel"><h3>Template management</h3><div class="row"><span>Template 01</span><span class="pill">Not configured</span></div><div class="row"><span>Template 02</span><span class="pill">Not configured</span></div><button class="full" disabled>Upload template</button></div>
+<div class="panel" id="cfConfigPanel">
+<div class="row"><div><h3>Cloudflare configuration</h3><p id="cfStatus">No connection configured</p></div><span class="pill" id="cfPill">Not connected</span></div>
+<div id="cfForm" hidden>
+<p style="font-size:12px;color:var(--muted);margin:10px 0 4px">Account pool — 3 accounts (JSON array)</p>
+<label class="field">CF_ACCOUNTS JSON<textarea id="cfJson" rows="5" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;resize:vertical" placeholder='[{"api_token":"...","account_id":"...","pages_project":"myapp"}]'></textarea></label>
+<button class="full" id="cfSaveBtn">Save Cloudflare config</button>
+<p class="status" id="cfSaveStatus"></p>
+</div>
+<button class="full" id="cfToggleBtn">Manage configuration</button>
+</div>
+<div class="panel" id="ghConfigPanel">
+<div class="row"><div><h3>GitHub configuration</h3><p id="ghStatus">No connection configured</p></div><span class="pill" id="ghPill">Not connected</span></div>
+<div id="ghForm" hidden>
+<p style="font-size:12px;color:var(--muted);margin:10px 0 4px">Account pool — 3 accounts (JSON array)</p>
+<label class="field">GH_ACCOUNTS JSON<textarea id="ghJson" rows="5" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;resize:vertical" placeholder='[{"token":"ghp_...","owner":"username","repo":"apks"}]'></textarea></label>
+<button class="full" id="ghSaveBtn">Save GitHub config</button>
+<p class="status" id="ghSaveStatus"></p>
+</div>
+<button class="full" id="ghToggleBtn">Manage configuration</button>
+</div>
 <div class="panel"><h3>System health & audit</h3><p>Database health, audit history and service status.</p><button id="opsRefresh" class="full" disabled>Refresh live report</button><p id="opsStatus" class="status" role="status">Owner verification required.</p><div id="opsResults"></div></div><div class="panel"><h3>Release safety review</h3><p>Stored signature metadata alone does not establish publisher authorization. Publishing is not enabled by this review.</p><button id="reviewRefresh" class="full" disabled>Check release records</button><p id="reviewStatus" class="status" role="status">Owner verification required.</p><div id="reviewResults"></div></div>
 </div></section>
 </main>
@@ -79,6 +104,131 @@ async function requestOnboarding(scope){if(!verified)return;byId(scope+"Request"
 byId("onboardRefresh").onclick=onboarding;byId("apkRequest").onclick=()=>requestOnboarding("apk");byId("linkRequest").onclick=()=>requestOnboarding("link");
 async function queue(offset){if(!verified||byId("roleBadge").textContent!=="Owner")return;const g=onboardingGeneration;for(const id of ["queueRefresh","queuePrev","queueNext"])byId(id).disabled=true;byId("queueRows").replaceChildren();try{const r=await post("onboarding/queue",{offset});if(g!==onboardingGeneration||!verified)return;queueOffset=offset;for(const item of r.requests){const box=document.createElement("div"),heading=document.createElement("p");box.className="panel";heading.textContent="Account "+item.telegram_id+" · "+item.scope.toUpperCase()+" · "+item.status;box.append(heading);for(const decision of item.status==="pending"?["approved","rejected"]:item.status==="approved"?["revoked"]:[]){const b=document.createElement("button");b.textContent={approved:"Approve onboarding",rejected:"Reject",revoked:"Revoke"}[decision];b.onclick=async()=>{if(!verified||g!==onboardingGeneration)return;for(const x of box.querySelectorAll("button"))x.disabled=true;try{await post("onboarding/decision",{telegram_id:item.telegram_id,scope:item.scope,decision});await queue(offset)}catch(e){if(e.status===401)lock();byId("queueStatus").textContent=e.message}};box.append(b)}byId("queueRows").append(box)}byId("queueStatus").textContent=r.requests.length?"Onboarding decisions only; no release authorization granted.":"No review requests.";byId("queuePrev").disabled=offset===0;byId("queueNext").disabled=!r.has_more}catch(e){if(g!==onboardingGeneration)return;if(e.status===401)lock();byId("queueStatus").textContent=e.message}finally{if(verified&&g===onboardingGeneration)byId("queueRefresh").disabled=false}}
 byId("queueRefresh").onclick=()=>queue(0);byId("queuePrev").onclick=()=>queue(Math.max(0,queueOffset-25));byId("queueNext").onclick=()=>queue(queueOffset+25);
+
+// ── Pages tab ────────────────────────────────────────────────────────────────
+byId("apkMode").onchange=()=>{
+  const isCustom=byId("apkMode").value==="custom";
+  byId("apkUploadRow").hidden=isCustom;
+  byId("apkUrlRow").hidden=!isCustom;
+};
+byId("createPageBtn").onclick=async()=>{
+  if(!verified)return;
+  const title=byId("pageTitle").value.trim();
+  if(!title){byId("createPageStatus").textContent="Page title required.";return;}
+  const mode=byId("apkMode").value;
+  byId("createPageBtn").disabled=true;
+  byId("createPageStatus").textContent="Deploying…";
+  try{
+    const body={title,apk_mode:mode};
+    if(mode==="custom"){
+      body.apk_url=byId("apkUrl").value.trim();
+    } else {
+      const file=byId("apkFile").files[0];
+      if(file){
+        const buf=await file.arrayBuffer();
+        const b64=btoa(String.fromCharCode(...new Uint8Array(buf)));
+        body.apk_file=b64;
+      }
+    }
+    const r=await post("pages/create",body);
+    byId("createPageStatus").textContent="✓ Page live: "+r.url;
+    byId("pageTitle").value="";
+    byId("apkFile").value="";
+    byId("apkUrl").value="";
+    loadPages();
+  }catch(e){
+    if(e.status===401)lock();
+    byId("createPageStatus").textContent=e.message;
+  }finally{byId("createPageBtn").disabled=!verified;}
+};
+async function loadPages(){
+  if(!verified)return;
+  try{
+    const r=await post("pages");
+    const list=byId("pagesList");
+    list.replaceChildren();
+    if(!r.pages||!r.pages.length){
+      const empty=document.createElement("div");empty.className="panel";
+      empty.innerHTML='<h3>No pages yet</h3><p>Create your first page above.</p>';
+      list.append(empty);return;
+    }
+    for(const p of r.pages){
+      const box=document.createElement("div");box.className="panel";
+      const url=`https://${p.subdomain}.pages.dev`;
+      box.innerHTML=`<div class="row"><div><h3>${p.title||p.subdomain}</h3><p><a href="${url}" style="color:var(--accent)">${url}</a></p></div><span class="pill">${p.enabled?"Active":"Disabled"}</span></div><div class="row" style="margin-top:10px"><small>Views: ${p.views} · Downloads: ${p.downloads}</small><button data-del="${p.id}" style="font-size:12px;padding:6px 12px">Delete</button></div>`;
+      box.querySelector("[data-del]").onclick=async(ev)=>{
+        if(!confirm("Delete this page?"))return;
+        ev.target.disabled=true;
+        try{await post("pages/delete",{page_id:p.id});loadPages();}
+        catch(e){if(e.status===401)lock();alert(e.message);}
+      };
+      list.append(box);
+    }
+  }catch(e){if(e.status===401)lock();}
+}
+document.querySelector("[data-go='pages']").addEventListener("click",()=>{if(verified)loadPages();});
+
+// ── Analytics ────────────────────────────────────────────────────────────────
+async function loadAnalytics(){
+  if(!verified)return;
+  try{
+    const r=await post("account");
+    const a=r.account;
+    byId("statPages").textContent=a.pages_created??"—";
+    byId("statViews").textContent=a.total_views??"—";
+    byId("statDownloads").textContent=a.total_downloads??"—";
+    if(r.role==="owner"&&r.overall_accounts){
+      const t=r.overall_accounts;
+      byId("platPages").textContent=t.total_pages??"—";
+      byId("platViews").textContent=t.total_views??"—";
+      byId("platDownloads").textContent=t.total_downloads??"—";
+    }
+  }catch(e){if(e.status===401)lock();}
+}
+document.querySelector("[data-go='analytics']").addEventListener("click",()=>{if(verified)loadAnalytics();});
+
+// ── CF / GH config ───────────────────────────────────────────────────────────
+byId("cfToggleBtn").onclick=()=>{const f=byId("cfForm");f.hidden=!f.hidden;byId("cfToggleBtn").textContent=f.hidden?"Manage configuration":"Close";};
+byId("ghToggleBtn").onclick=()=>{const f=byId("ghForm");f.hidden=!f.hidden;byId("ghToggleBtn").textContent=f.hidden?"Manage configuration":"Close";};
+
+byId("cfSaveBtn").onclick=async()=>{
+  if(!verified)return;
+  let parsed;
+  try{parsed=JSON.parse(byId("cfJson").value);}catch{byId("cfSaveStatus").textContent="Invalid JSON.";return;}
+  byId("cfSaveBtn").disabled=true;byId("cfSaveStatus").textContent="Saving…";
+  try{
+    await post("settings/cf-config",{cf_accounts:parsed});
+    byId("cfSaveStatus").textContent="✓ Cloudflare config saved. Restart backend to apply.";
+    byId("cfPill").textContent="Connected";byId("cfStatus").textContent=parsed.length+" account(s) configured";
+    byId("cfForm").hidden=true;byId("cfToggleBtn").textContent="Manage configuration";
+  }catch(e){if(e.status===401)lock();byId("cfSaveStatus").textContent=e.message;}
+  finally{byId("cfSaveBtn").disabled=false;}
+};
+
+byId("ghSaveBtn").onclick=async()=>{
+  if(!verified)return;
+  let parsed;
+  try{parsed=JSON.parse(byId("ghJson").value);}catch{byId("ghSaveStatus").textContent="Invalid JSON.";return;}
+  byId("ghSaveBtn").disabled=true;byId("ghSaveStatus").textContent="Saving…";
+  try{
+    await post("settings/gh-config",{gh_accounts:parsed});
+    byId("ghSaveStatus").textContent="✓ GitHub config saved. Restart backend to apply.";
+    byId("ghPill").textContent="Connected";byId("ghStatus").textContent=parsed.length+" account(s) configured";
+    byId("ghForm").hidden=true;byId("ghToggleBtn").textContent="Manage configuration";
+  }catch(e){if(e.status===401)lock();byId("ghSaveStatus").textContent=e.message;}
+  finally{byId("ghSaveBtn").disabled=false;}
+};
+
+async function loadConfigStatus(){
+  if(!verified)return;
+  try{
+    const r=await post("settings/config-status");
+    if(r.cf_count){byId("cfPill").textContent="Connected";byId("cfStatus").textContent=r.cf_count+" account(s)";}
+    if(r.gh_count){byId("ghPill").textContent="Connected";byId("ghStatus").textContent=r.gh_count+" account(s)";}
+  }catch(e){/* silent */}
+}
+document.querySelector("[data-go='settings']").addEventListener("click",()=>{if(verified)loadConfigStatus();});
+
 go("home");load();
 </script>
 </body>

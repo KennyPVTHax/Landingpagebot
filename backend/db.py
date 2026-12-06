@@ -69,6 +69,12 @@ def init_db():
         detail    TEXT,
         ts        INTEGER DEFAULT (strftime('%s','now'))
     );
+
+    CREATE TABLE IF NOT EXISTS config (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at INTEGER DEFAULT (strftime('%s','now'))
+    );
     """)
     conn.commit()
     conn.close()
@@ -318,3 +324,23 @@ def audit(actor_id: int, action: str, detail: str = ""):
     )
     conn.commit()
     conn.close()
+
+
+# ── Config store ──────────────────────────────────────────────────────────────
+
+def set_config(key: str, value: str):
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO config (key, value, updated_at) VALUES (?,?,strftime('%s','now')) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (key, value)
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_config(key: str) -> str | None:
+    conn = get_conn()
+    row = conn.execute("SELECT value FROM config WHERE key=?", (key,)).fetchone()
+    conn.close()
+    return row["value"] if row else None

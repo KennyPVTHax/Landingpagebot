@@ -123,7 +123,8 @@ async def _auth(request: web.Request) -> tuple[dict | None, dict | None]:
     except Exception:
         return None, None
 
-    init_data = body.get("initData", "")
+    # Frontend sends either 'init_data' or 'initData'
+    init_data = body.get("init_data") or body.get("initData", "")
     if not init_data:
         return None, None
 
@@ -624,6 +625,68 @@ async def api_onboarding_decision(request: web.Request):
     db.audit(db_user["telegram_id"], "onboarding_decision",
              f"target={target_id} approved={approved} days={duration_days}")
     return web.json_response({"ok": True})
+
+
+@routes.post("/account/api/settings/cf-config")
+async def api_settings_cf(request: web.Request):
+    """
+    Owner-only: save Cloudflare accounts config to DB.
+    Body: initData, cf_accounts (list of {api_token, account_id, ...})
+    """
+    tg_user, db_user = await _auth(request)
+    if db_user is None:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    if not _is_owner(db_user["telegram_id"]):
+        return web.json_response({"error": "Forbidden"}, status=403)
+
+    body = await request.json()
+    cf_accounts = body.get("cf_accounts")
+    if not isinstance(cf_accounts, list) or not cf_accounts:
+        return web.json_response({"error": "cf_accounts must be a non-empty list."}, status=400)
+
+    db.set_config("cf_accounts", json.dumps(cf_accounts))
+    db.audit(db_user["telegram_id"], "set_cf_config", f"count={len(cf_accounts)}")
+    return web.json_response({"ok": True, "count": len(cf_accounts)})
+
+
+@routes.post("/account/api/settings/gh-config")
+async def api_settings_gh(request: web.Request):
+    """
+    Owner-only: save GitHub accounts config to DB.
+    Body: initData, gh_accounts (list of {token, owner, repo, ...})
+    """
+    tg_user, db_user = await _auth(request)
+    if db_user is None:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    if not _is_owner(db_user["telegram_id"]):
+        return web.json_response({"error": "Forbidden"}, status=403)
+
+    body = await request.json()
+    gh_accounts = body.get("gh_accounts")
+    if not isinstance(gh_accounts, list) or not gh_accounts:
+        return web.json_response({"error": "gh_accounts must be a non-empty list."}, status=400)
+
+    db.set_config("gh_accounts", json.dumps(gh_accounts))
+    db.audit(db_user["telegram_id"], "set_gh_config", f"count={len(gh_accounts)}")
+    return web.json_response({"ok": True, "count": len(gh_accounts)})
+
+
+@routes.post("/account/api/settings/config-status")
+async def api_settings_status(request: web.Request):
+    """Return how many CF/GH accounts are stored (no secrets)."""
+    tg_user, db_user = await _auth(request)
+    if db_user is None:
+        return web.json_response({"error": "Unauthorized"}, status=401)
+    if not _is_owner(db_user["telegram_id"]):
+        return web.json_response({"error": "Forbidden"}, status=403)
+
+    cf_raw = db.get_config("cf_accounts")
+    gh_raw = db.get_config("gh_accounts")
+
+    cf_count = len(json.loads(cf_raw)) if cf_raw else 0
+    gh_count = len(json.loads(gh_raw)) if gh_raw else 0
+
+    return web.json_response({"cf_count": cf_count, "gh_count": gh_count})
 
 
 @routes.post("/account/api/security/release-review")

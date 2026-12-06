@@ -220,12 +220,12 @@ async def handle_document(msg: Message):
         buttons = [
             [InlineKeyboardButton(
                 text=f"📄 {p['title']} ({p['subdomain']})",
-                callback_data=f"apk_page:{p['id']}:{doc.file_id}"
+                callback_data=f"apk_page:{p['id']}"
             )]
             for p in pages
         ]
         kb = InlineKeyboardMarkup(inline_keyboard=buttons)
-        await msg.answer(
+        await msg.reply(
             "📱 Which page should this APK update?",
             reply_markup=kb
         )
@@ -234,7 +234,7 @@ async def handle_document(msg: Message):
 @router.callback_query(F.data.startswith("apk_page:"))
 async def apk_page_callback(cb: CallbackQuery):
     """Callback when user picks a page for APK update."""
-    _, page_id_str, file_id = cb.data.split(":", 2)
+    _, page_id_str, *_ = cb.data.split(":", 2)
     page = db.get_page_by_id(int(page_id_str))
     if not page:
         await cb.answer("Page not found.", show_alert=True)
@@ -246,14 +246,14 @@ async def apk_page_callback(cb: CallbackQuery):
         await cb.answer("Not your page.", show_alert=True)
         return
 
-    await cb.message.edit_text(f"⏳ Uploading APK to <b>{page['title']}</b>...")
+    original = getattr(cb.message, "reply_to_message", None)
+    doc = original.document if original else None
+    if not doc or original.from_user is None or original.from_user.id != tg_id:
+        await cb.answer("Send your APK again to update the page.", show_alert=True)
+        return
 
-    # Reconstruct a fake document object for reuse
-    class FakeDoc:
-        def __init__(self, fid): self.file_id = fid; self.file_name = "app.apk"
-
-    await _apk_upload_and_update(cb.message, page, FakeDoc(file_id), tg_id=tg_id)
     await cb.answer()
+    await _apk_upload_and_update(cb.message, page, doc, tg_id=tg_id)
 
 
 async def _apk_upload_and_update(msg: Message, page: dict, doc, tg_id: int = None):
@@ -288,8 +288,8 @@ async def _apk_upload_and_update(msg: Message, page: dict, doc, tg_id: int = Non
 
         # Create GH release + upload APK
         tag = f"release-{int(time.time())}"
+        fname = gh_module.apk_asset_filename(doc.file_name)
         rel = await gh_module.gh_create_release(gh_idx, tag, page["title"])
-        fname = f"{page['title'].replace(' ', '_')}.apk"
         apk_url = await gh_module.gh_upload_apk(gh_idx, rel["id"], apk_bytes, fname)
 
         # Update DB

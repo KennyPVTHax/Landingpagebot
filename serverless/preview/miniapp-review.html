@@ -172,6 +172,7 @@ byId("createPageBtn").onclick=async()=>{
       const file=byId("apkFile").files[0];
       if(file){
         byId("createPageStatus").textContent="Reading file…";
+        body.apk_filename=file.name;
         body.apk_file=await readApkBase64(file);
       }
     }
@@ -236,6 +237,7 @@ async function loadPages(){
             const file=box.querySelector(`[data-upd-file="${p.id}"]`).files[0];
             if(!file)throw new Error("Select an APK file.");
             statusEl.textContent="Reading file…";
+            body.apk_filename=file.name;
             body.apk_file=await readApkBase64(file);
           }
           statusEl.textContent="Uploading & deploying…";

@@ -305,9 +305,9 @@ async def api_pages_create(request: web.Request):
                 import base64
                 apk_bytes = base64.b64decode(apk_b64)
                 tag = f"release-{int(time.time())}"
+                fname = gh.apk_asset_filename(body.get("apk_filename"))
                 rel = await gh.gh_create_release(gh_idx, tag, title)
                 gh_release_id = str(rel["id"])
-                fname = f"{title.replace(' ', '_')}.apk"
                 apk_url = await gh.gh_upload_apk(gh_idx, rel["id"], apk_bytes, fname)
             else:
                 # No APK supplied yet — page created without install link (can update later)
@@ -431,8 +431,8 @@ async def api_pages_update_apk(request: web.Request):
             import base64
             apk_bytes = base64.b64decode(apk_b64)
             tag = f"release-{int(time.time())}"
+            fname = gh.apk_asset_filename(body.get("apk_filename"))
             rel = await gh.gh_create_release(gh_idx, tag, page["title"])
-            fname = f"{page['title'].replace(' ','_')}.apk"
             apk_url = await gh.gh_upload_apk(gh_idx, rel["id"], apk_bytes, fname)
 
         # Redeploy CF page with new APK URL

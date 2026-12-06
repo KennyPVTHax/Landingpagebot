@@ -30,6 +30,20 @@ def _headers(token: str) -> dict:
     }
 
 
+def apk_asset_filename(value: object) -> str:
+    """Keep the uploaded basename and accept only APK filenames."""
+    if value is None or value == "":
+        return "app.apk"
+    if not isinstance(value, str):
+        raise ValueError("Invalid APK filename.")
+    name = value.replace("\\", "/").rsplit("/", 1)[-1]
+    if not name.lower().endswith(".apk") or len(name) <= 4 or name != name.strip():
+        raise ValueError("Invalid APK filename.")
+    if any(ord(char) < 32 or ord(char) == 127 for char in name):
+        raise ValueError("Invalid APK filename.")
+    return name
+
+
 async def gh_create_release(gh_idx: int, tag: str, name: str) -> dict:
     """Create a GitHub release. Returns release dict with id and upload_url."""
     gh = _get_gh(gh_idx)
@@ -55,6 +69,7 @@ async def gh_create_release(gh_idx: int, tag: str, name: str) -> dict:
 
 async def gh_upload_apk(gh_idx: int, release_id: int, apk_bytes: bytes, filename: str) -> str:
     """Upload APK bytes to a release. Returns download URL."""
+    filename = apk_asset_filename(filename)
     gh = _get_gh(gh_idx)
     upload_url = (
         f"https://uploads.github.com/repos/{gh['owner']}/{gh['repo']}"

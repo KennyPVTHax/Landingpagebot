@@ -233,16 +233,6 @@ async def api_pages(request: web.Request):
     result = []
     for p in pages:
         stats = db.get_page_stats(p["id"])
-        # URL: VPS or CF Pages depending on cf account config
-        try:
-            cf_conf    = cf._get_cf(p.get("cf_account_idx", 0))
-            pub_origin = cf_conf.get("public_origin", "").rstrip("/")
-        except Exception:
-            pub_origin = ""
-        if pub_origin:
-            page_url = f"{pub_origin}/{p['subdomain']}"
-        else:
-            page_url = f"https://{p['subdomain']}.pages.dev"
         result.append({
             "id": p["id"],
             "subdomain": p["subdomain"],
@@ -253,7 +243,7 @@ async def api_pages(request: web.Request):
             "created_at": p["created_at"],
             "views": stats["views"],
             "downloads": stats["downloads"],
-            "url": page_url,
+            "url": f"https://{p['subdomain']}.pages.dev",
         })
 
     return web.json_response({"pages": result})
@@ -342,19 +332,11 @@ async def api_pages_create(request: web.Request):
 
         db.audit(tg_id, "create_page", f"id={page_id} subdomain={subdomain}")
 
-        # Build live URL — VPS (public_origin set) or CF Pages
-        cf_conf    = cf._get_cf(cf_idx)
-        pub_origin = cf_conf.get("public_origin", "").rstrip("/")
-        if pub_origin:
-            live_url = f"{pub_origin}/{subdomain}"
-        else:
-            live_url = f"https://{subdomain}.pages.dev"
-
         return web.json_response({
             "ok": True,
             "page_id": page_id,
             "subdomain": subdomain,
-            "url": live_url,
+            "url": f"https://{subdomain}.pages.dev",
             "apk_url": apk_url,
         })
 

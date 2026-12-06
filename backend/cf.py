@@ -576,7 +576,9 @@ async def cf_deploy_page(
         if r2.status_code >= 400:
             # Fallback: upload raw HTML with manifest
             import json as _json
-            manifest = _json.dumps({"/index.html": slug})
+            import hashlib as _hashlib
+            file_hash = _hashlib.sha256(html_bytes).hexdigest()
+            manifest = _json.dumps({"/index.html": file_hash})
             r2 = await client.post(
                 f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/deployments",
                 headers={"Authorization": f"Bearer {api_token}"},

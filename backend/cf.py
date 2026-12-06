@@ -4,12 +4,17 @@ Templates:
   "playstore"   — Play Store style (Template 1)
   "gov"         — Official Government style (Template 2)
 """
+import asyncio
+import logging
+import os
+import secrets
+import tempfile
+from pathlib import Path
+
 import httpx
 import re
 import string
 import random
-import zipfile
-import io
 import json
 from config import CF_ACCOUNTS as _CF_ACCOUNTS_ENV
 
@@ -522,13 +527,6 @@ def build_page_html(title: str, apk_url: str, page_id: int,
     return _build_playstore_html(title, apk_url, page_id, notify_url, view_url)
 
 
-def _make_zip(html: str) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("index.html", html)
-    return buf.getvalue()
-
-
 async def cf_deploy_page(
     cf_idx: int,
     title: str,
@@ -536,61 +534,93 @@ async def cf_deploy_page(
     page_id: int,
     notify_base_url: str,
     template: str = "playstore",
+    *,
+    project_name: str | None = None,
 ) -> tuple:
-    """
-    Build HTML on VPS, deploy to Cloudflare Pages.
-    Returns (slug, project_name).
-    """
-    cf           = _get_cf(cf_idx)
-    api_token    = cf["api_token"]
-    account_id   = cf["account_id"]
-    pages_proj   = cf["pages_project"]
+    """Deploy static assets and verify that production serves this revision."""
+    cf = _get_cf(cf_idx)
+    api_token = cf["api_token"]
+    account_id = cf["account_id"]
+    if project_name is None:
+        slug = _title_to_slug(title)[:40].strip("-") or "page"
+        project_name = f"{slug}-{secrets.token_hex(4)}"
+    revision = secrets.token_hex(12)
+    html = build_page_html(
+        title, apk_url, page_id,
+        f"{notify_base_url}/download_notify",
+        f"{notify_base_url}/view_notify",
+        template,
+    )
+    marker = f'<meta name="landingbot-revision" content="{revision}">'
+    html = re.sub(r"</head>", lambda match: marker + match[0], html, count=1, flags=re.I)
+    if marker not in html:
+        raise RuntimeError("Cloudflare Pages template is missing a closing head tag.")
 
-    slug         = _title_to_slug(title)
-    project_name = slug  # project name = slug → slug.pages.dev
-    notify_url   = f"{notify_base_url}/download_notify"
-    view_url     = f"{notify_base_url}/view_notify"
-
-    html      = build_page_html(title, apk_url, page_id, notify_url, view_url, template)
-    html_bytes = html.encode("utf-8")
-    zip_bytes  = _make_zip(html)
-
-    async with httpx.AsyncClient(timeout=60) as client:
-        # 1. Create CF Pages project (ignore 409 = already exists)
-        r = await client.post(
-            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects",
-            headers=_headers(api_token),
-            json={"name": project_name, "production_branch": "main"},
-        )
-        if r.status_code not in (200, 201, 409):
-            r.raise_for_status()
-
-        # 2. Deploy: upload zip as direct upload
-        r2 = await client.post(
-            f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/deployments",
-            headers={"Authorization": f"Bearer {api_token}"},
-            files=[
-                ("file", ("site.zip", zip_bytes, "application/zip")),
-            ],
-        )
-        if r2.status_code >= 400:
-            # Fallback: CF Pages direct upload manifest API
-            # File part name must be the sha256 hash (CF uses it as content-addressed key)
-            import json as _json
-            import hashlib as _hashlib
-            file_hash = _hashlib.sha256(html_bytes).hexdigest()
-            manifest = _json.dumps({"/index.html": file_hash})
-            r2 = await client.post(
-                f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects/{project_name}/deployments",
-                headers={"Authorization": f"Bearer {api_token}"},
-                files=[
-                    ("manifest", (None, manifest, "application/json")),
-                    (file_hash, (file_hash, html_bytes, "text/html")),
-                ],
+    projects_url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/pages/projects"
+    headers = _headers(api_token)
+    async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.get(f"{projects_url}/{project_name}", headers=headers)
+        if response.status_code == 404:
+            response = await client.post(
+                projects_url, headers=headers,
+                json={"name": project_name, "production_branch": "main"},
             )
-        r2.raise_for_status()
+        response.raise_for_status()
+        project = response.json()["result"]
+        production_branch = project["production_branch"]
+        domain = project["subdomain"]
+        if not re.fullmatch(r"[a-z0-9-]+\.pages\.dev", domain):
+            raise RuntimeError("Cloudflare Pages returned an unexpected production hostname.")
 
-    return slug, project_name
+        with tempfile.TemporaryDirectory(prefix="landingbot-pages-") as directory:
+            Path(directory, "index.html").write_text(html, encoding="utf-8")
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    os.environ.get("WRANGLER_BIN", "wrangler"),
+                    "pages", "deploy", directory,
+                    "--project-name", project_name, "--branch", production_branch,
+                    cwd=directory,
+                    env={
+                        **os.environ,
+                        "CLOUDFLARE_API_TOKEN": api_token,
+                        "CLOUDFLARE_ACCOUNT_ID": account_id,
+                        "WRANGLER_SEND_METRICS": "false",
+                        "CI": "true",
+                    },
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.STDOUT,
+                )
+            except FileNotFoundError as exc:
+                raise RuntimeError("Wrangler is missing from the LandingBot service PATH.") from exc
+            try:
+                output, _ = await asyncio.wait_for(process.communicate(), timeout=50)
+            except (TimeoutError, asyncio.CancelledError):
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
+                raise
+            if process.returncode:
+                detail = output.decode(errors="replace").replace(api_token, "[redacted]")
+                logging.getLogger(__name__).error("Wrangler Pages deploy failed: %s", detail[-2500:])
+                raise RuntimeError("Cloudflare Pages upload failed. Check the LandingBot service log.")
+
+        last_status = "unreachable"
+        for delay in (0, 1, 2, 4):
+            await asyncio.sleep(delay)
+            try:
+                response = await client.get(
+                    f"https://{domain}/",
+                    params={"landingbot_revision": revision},
+                    timeout=3,
+                )
+            except httpx.RequestError:
+                continue
+            last_status = str(response.status_code)
+            if response.status_code == 200 and marker.encode() in response.content:
+                return domain.removesuffix(".pages.dev"), project_name
+        raise RuntimeError(
+            f"Cloudflare Pages did not serve the new revision (last HTTP status: {last_status})."
+        )
 
 
 async def cf_delete_page(cf_idx: int, project_name: str):

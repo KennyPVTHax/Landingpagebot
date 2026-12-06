@@ -432,6 +432,7 @@ async def api_pages_update_apk(request: web.Request):
             apk_url=apk_url,
             page_id=page_id,
             notify_base_url=notify_base,
+            project_name=page["project_name"],
         )
 
         # Update DB

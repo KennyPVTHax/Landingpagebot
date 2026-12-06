@@ -791,3 +791,6 @@ def build_app() -> web.Application:
     app = web.Application()
     app.add_routes(routes)
     return app
+
+# alias for main.py import
+make_app = build_app

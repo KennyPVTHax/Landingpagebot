@@ -297,7 +297,7 @@ async def api_pages_create(request: web.Request):
             apk_url = custom_url
 
         elif apk_mode == "github":
-            if apk_b64 and GH_ACCOUNTS:
+            if apk_b64 and gh_accs:
                 import base64
                 apk_bytes = base64.b64decode(apk_b64)
                 tag = f"release-{int(time.time())}"
@@ -502,6 +502,7 @@ async def api_security_inventory(request: web.Request):
 
     return web.json_response({
         "users": users,
+        "accounts": users,   # alias: frontend uses both keys
         "keys": keys,
         "has_more": has_more_users or has_more_keys,
         "page": page_num,
@@ -562,6 +563,9 @@ async def api_onboarding_status(request: web.Request):
         "active": active,
         "active_until": db_user["active_until"],
         "suspended": bool(db_user["suspended"]),
+        # Frontend onboarding() expects these fields
+        "can_request": False,  # onboarding queue not in use; keep UI functional
+        "requests": [],
     })
 
 

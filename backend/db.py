@@ -302,8 +302,20 @@ def get_all_users_paginated(offset: int, limit: int = 25) -> tuple[list, bool]:
         (limit + 1, offset)
     ).fetchall()
     has_more = len(rows) > limit
+    now = int(time.time())
+    result = []
+    for r in rows[:limit]:
+        d = dict(r)
+        if d["suspended"]:
+            d["status"] = "suspended"
+        elif d["active_until"] > now:
+            d["status"] = "active"
+        else:
+            d["status"] = "expired"
+        d["expires_at"] = d["active_until"]
+        result.append(d)
     conn.close()
-    return [dict(r) for r in rows[:limit]], has_more
+    return result, has_more
 
 
 def get_all_keys_paginated(offset: int, limit: int = 25) -> tuple[list, bool]:
@@ -313,8 +325,20 @@ def get_all_keys_paginated(offset: int, limit: int = 25) -> tuple[list, bool]:
         (limit + 1, offset)
     ).fetchall()
     has_more = len(rows) > limit
+    now = int(time.time())
+    result = []
+    for r in rows[:limit]:
+        d = dict(r)
+        if d["expires_at"] < now:
+            d["status"] = "expired"
+        elif d["uses_left"] <= 0:
+            d["status"] = "used"
+        else:
+            d["status"] = "available"
+        d["remaining"] = d["uses_left"]
+        result.append(d)
     conn.close()
-    return [dict(r) for r in rows[:limit]], has_more
+    return result, has_more
 
 
 def audit(actor_id: int, action: str, detail: str = ""):

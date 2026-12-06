@@ -56,7 +56,8 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 </section>
 <section class="screen" id="access" hidden>
 <div class="heading"><h2>Access & accounts</h2><p>Key management and validity controls</p></div>
-<div class="panel"><div class="row"><div><h3>Account validity</h3><p id="accessValidity">Not verified</p></div><span class="pill" id="accessState">—</span></div><label class="field">Redeem access key<input id="redeemInput" disabled placeholder="Paste access key here"></label><button class="full" id="redeemBtn" disabled>Redeem key</button><p class="status" id="redeemStatus"></p></div><div class="panel"><h3>Publisher onboarding</h3><p>One-time owner review, separately for APK and external link use. Review does not establish authorization for a specific release.</p><div class="row"><span>APK</span><span id="apkReview">—</span><button id="apkRequest" disabled>Request</button></div><div class="row"><span>External link</span><span id="linkReview">—</span><button id="linkRequest" disabled>Request</button></div><button id="onboardRefresh" class="full" disabled>Refresh review status</button><p id="onboardStatus" class="status" role="status">Account verification required.</p></div><div class="owner-only panel" hidden><h3>Publisher review queue</h3><button id="queueRefresh" class="full" disabled>Load requests</button><div id="queueRows"></div><div class="row"><button id="queuePrev" disabled>Previous</button><button id="queueNext" disabled>Next</button></div><p id="queueStatus" class="status" role="status"></p></div>
+<div class="panel"><div class="row"><div><h3>Account validity</h3><p id="accessValidity">Not verified</p></div><span class="pill" id="accessState">—</span></div><label class="field">Redeem access key<input id="redeemInput" disabled placeholder="Paste access key here"></label><button class="full" id="redeemBtn" disabled>Redeem key</button><p class="status" id="redeemStatus"></p></div><div class="panel" style="border-left:2px solid var(--accent);border-radius:10px"><div class="row"><div><h3>Get access key</h3><p>Contact owner to purchase Plus</p></div><a href="https://t.me/POLSBRANCH" target="_blank" style="font:inherit;cursor:pointer;border:1px solid var(--accent);background:transparent;color:var(--accent);border-radius:8px;padding:9px 14px;text-decoration:none;white-space:nowrap;font-weight:600">@POLSBRANCH</a></div></div>
+<div class="panel"><h3>Publisher onboarding</h3><p>One-time owner review, separately for APK and external link use. Review does not establish authorization for a specific release.</p><div class="row"><span>APK</span><span id="apkReview">—</span><button id="apkRequest" disabled>Request</button></div><div class="row"><span>External link</span><span id="linkReview">—</span><button id="linkRequest" disabled>Request</button></div><button id="onboardRefresh" class="full" disabled>Refresh review status</button><p id="onboardStatus" class="status" role="status">Account verification required.</p></div><div class="owner-only panel" hidden><h3>Publisher review queue</h3><button id="queueRefresh" class="full" disabled>Load requests</button><div id="queueRows"></div><div class="row"><button id="queuePrev" disabled>Previous</button><button id="queueNext" disabled>Next</button></div><p id="queueStatus" class="status" role="status"></p></div>
 <div class="owner-only" hidden><div class="panel"><h3>Generate access key</h3><label class="field">Validity (days)<select id="genKeyDays"><option>7</option><option selected>30</option><option>90</option><option>365</option></select></label><label class="field">Maximum uses<select id="genKeyUses"><option>1</option><option>5</option><option>10</option></select></label><button class="full" id="genKeyBtn" disabled>Generate key</button><p class="status" id="genKeyStatus">Select duration and uses, then tap Generate.</p></div><div class="panel"><h3>Account security inventory</h3><p>Read-only account validity and key availability. No key secrets are displayed.</p><button id="inventoryRefresh" class="full" disabled>Load records</button><p id="inventoryStatus" class="status" role="status">Owner verification required.</p><h3>Accounts</h3><div id="inventoryUsers"></div><h3>Access keys</h3><div id="inventoryKeys"></div><div class="row"><button id="inventoryPrev" disabled>Previous</button><button id="inventoryNext" disabled>Next</button></div></div></div>
 </section>
 <section class="screen" id="analytics" hidden>
@@ -66,13 +67,14 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 </section>
 <section class="screen" id="settings" hidden>
 <div class="heading"><h2>Settings</h2><p>Personal preferences and connection status</p></div>
+<div class="panel" style="border-left:2px solid var(--accent);border-radius:10px"><div class="row"><div><h3>Need help?</h3><p>Contact support or purchase Plus</p></div><a href="https://t.me/POLSBRANCH" target="_blank" style="font:inherit;cursor:pointer;border:1px solid var(--accent);background:transparent;color:var(--accent);border-radius:8px;padding:9px 14px;text-decoration:none;white-space:nowrap;font-weight:600">@POLSBRANCH</a></div></div>
 <div class="panel"><h3>Personal notifications</h3><label class="toggle sub"><input type="checkbox" id="notify" disabled>Notify me about my own activity</label><label class="field">Timestamp timezone<select id="tz" disabled><option value="Asia/Kolkata">IST (Asia/Kolkata)</option><option value="UTC">UTC</option></select></label><button id="savePrefs" class="full" type="button" disabled>Save preferences</button><p id="prefstatus" class="status" role="status">Verify your account to load saved preferences. Delivery is not connected.</p></div>
 <div class="owner-only" hidden>
 <div class="panel" id="cfConfigPanel">
 <div class="row"><div><h3>Cloudflare configuration</h3><p id="cfStatus">No connection configured</p></div><span class="pill" id="cfPill">Not connected</span></div>
 <div id="cfForm" hidden>
-<p style="font-size:12px;color:var(--muted);margin:10px 0 4px">Account pool — 3 accounts (JSON array)</p>
-<label class="field">CF_ACCOUNTS JSON<textarea id="cfJson" rows="5" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;resize:vertical" placeholder='[{"api_token":"...","account_id":"...","pages_project":"myapp"}]'></textarea></label>
+<p style="font-size:12px;color:var(--muted);margin:10px 0 4px">Add as many accounts as you want — JSON array. Saves to DB instantly, no restart needed.</p>
+<label class="field">CF_ACCOUNTS JSON<textarea id="cfJson" rows="5" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;resize:vertical" placeholder='[{"api_token":"...","account_id":"..."},{"api_token":"...","account_id":"..."}]'></textarea></label>
 <button class="full" id="cfSaveBtn">Save Cloudflare config</button>
 <p class="status" id="cfSaveStatus"></p>
 </div>
@@ -81,8 +83,8 @@ main{max-width:780px;padding:20px 20px 108px}h1{font-weight:760;font-size:25px;l
 <div class="panel" id="ghConfigPanel">
 <div class="row"><div><h3>GitHub configuration</h3><p id="ghStatus">No connection configured</p></div><span class="pill" id="ghPill">Not connected</span></div>
 <div id="ghForm" hidden>
-<p style="font-size:12px;color:var(--muted);margin:10px 0 4px">Account pool — 3 accounts (JSON array)</p>
-<label class="field">GH_ACCOUNTS JSON<textarea id="ghJson" rows="5" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;resize:vertical" placeholder='[{"token":"ghp_...","owner":"username","repo":"apks"}]'></textarea></label>
+<p style="font-size:12px;color:var(--muted);margin:10px 0 4px">Add as many accounts as you want — JSON array. Saves to DB instantly, no restart needed.</p>
+<label class="field">GH_ACCOUNTS JSON<textarea id="ghJson" rows="5" style="display:block;width:100%;margin-top:6px;font:12px/1.4 monospace;padding:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:7px;resize:vertical" placeholder='[{"token":"ghp_...","owner":"username","repo":"apks"},{"token":"ghp_...","owner":"user2","repo":"apks2"}]'></textarea></label>
 <button class="full" id="ghSaveBtn">Save GitHub config</button>
 <p class="status" id="ghSaveStatus"></p>
 </div>
@@ -266,7 +268,7 @@ byId("cfSaveBtn").onclick=async()=>{
   byId("cfSaveBtn").disabled=true;byId("cfSaveStatus").textContent="Saving…";
   try{
     await post("settings/cf-config",{cf_accounts:parsed});
-    byId("cfSaveStatus").textContent="✓ Cloudflare config saved. Restart backend to apply.";
+    byId("cfSaveStatus").textContent="✓ Cloudflare config saved. Active immediately — no restart needed.";
     byId("cfPill").textContent="Connected";byId("cfStatus").textContent=parsed.length+" account(s) configured";
     byId("cfForm").hidden=true;byId("cfToggleBtn").textContent="Manage configuration";
   }catch(e){if(e.status===401)lock();byId("cfSaveStatus").textContent=e.message;}
@@ -280,7 +282,7 @@ byId("ghSaveBtn").onclick=async()=>{
   byId("ghSaveBtn").disabled=true;byId("ghSaveStatus").textContent="Saving…";
   try{
     await post("settings/gh-config",{gh_accounts:parsed});
-    byId("ghSaveStatus").textContent="✓ GitHub config saved. Restart backend to apply.";
+    byId("ghSaveStatus").textContent="✓ GitHub config saved. Active immediately — no restart needed.";
     byId("ghPill").textContent="Connected";byId("ghStatus").textContent=parsed.length+" account(s) configured";
     byId("ghForm").hidden=true;byId("ghToggleBtn").textContent="Manage configuration";
   }catch(e){if(e.status===401)lock();byId("ghSaveStatus").textContent=e.message;}
